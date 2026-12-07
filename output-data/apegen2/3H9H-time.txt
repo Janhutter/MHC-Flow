@@ -1,0 +1,2 @@
+402.04user 111.62system 0:55.01elapsed 933%CPU (0avgtext+0avgdata 2752472maxresident)k
+0inputs+1296outputs (13major+4213055minor)pagefaults 0swaps

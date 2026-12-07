@@ -1,0 +1,3 @@
+Command exited with non-zero status 1
+2.83user 1.43system 0:06.94elapsed 61%CPU (0avgtext+0avgdata 542052maxresident)k
+0inputs+0outputs (2major+116472minor)pagefaults 0swaps

@@ -1,0 +1,308 @@
+
+                         MODELLER 10.5, 2024/01/19, r12711
+
+     PROTEIN STRUCTURE MODELLING BY SATISFACTION OF SPATIAL RESTRAINTS
+
+
+                     Copyright(c) 1989-2024 Andrej Sali
+                            All Rights Reserved
+
+                             Written by A. Sali
+                               with help from
+              B. Webb, M.S. Madhusudhan, M-Y. Shen, G.Q. Dong,
+          M.A. Marti-Renom, N. Eswar, F. Alber, M. Topf, B. Oliva,
+             A. Fiser, R. Sanchez, B. Yerkovich, A. Badretdinov,
+                     F. Melo, J.P. Overington, E. Feyfant
+                 University of California, San Francisco, USA
+                    Rockefeller University, New York, USA
+                      Harvard University, Cambridge, USA
+                   Imperial Cancer Research Fund, London, UK
+              Birkbeck College, University of London, London, UK
+
+
+Kind, OS, HostName, Kernel, Processor: 4, Linux gcn39.local.snellius.surf.nl 4.18.0-372.80.1.el8_6.x86_64 x86_64
+Date and time of compilation         : 2024/01/20 00:32:05
+MODELLER executable type             : x86_64-intel8
+Job starting time (YY/MM/DD HH:MM:SS): 2024/05/08 08:51:56
+
+environ____W> The class 'environ' is deprecated; use 'Environ' instead
+environ____W> The class 'environ' is deprecated; use 'Environ' instead
+openf___224_> Open           $(LIB)/restyp.lib
+openf___224_> Open           ${MODINSTALL10v5}/modlib/resgrp.lib
+rdresgr_266_> Number of residue groups:        2
+openf___224_> Open           ${MODINSTALL10v5}/modlib/sstruc.lib
+
+Dynamically allocated memory at   amaxlibraries [B,KiB,MiB]:       445752     435.305     0.425
+
+Dynamically allocated memory at   amaxlibraries [B,KiB,MiB]:       446280     435.820     0.426
+openf___224_> Open           ${MODINSTALL10v5}/modlib/resdih.lib
+
+Dynamically allocated memory at   amaxlibraries [B,KiB,MiB]:       494880     483.281     0.472
+rdrdih__263_> Number of dihedral angle types         :        9
+              Maximal number of dihedral angle optima:        3
+              Dihedral angle names                   :  Alph Phi Psi Omeg chi1 chi2 chi3 chi4 chi5
+openf___224_> Open           ${MODINSTALL10v5}/modlib/radii.lib
+
+Dynamically allocated memory at   amaxlibraries [B,KiB,MiB]:       508180     496.270     0.485
+openf___224_> Open           ${MODINSTALL10v5}/modlib/af_mnchdef.lib
+rdwilmo_274_> Mainchain residue conformation classes:  APBLE
+openf___224_> Open           ${MODINSTALL10v5}/modlib/mnch.lib
+rdclass_257_> Number of classes:        5
+openf___224_> Open           ${MODINSTALL10v5}/modlib/mnch1.lib
+openf___224_> Open           ${MODINSTALL10v5}/modlib/mnch2.lib
+openf___224_> Open           ${MODINSTALL10v5}/modlib/mnch3.lib
+openf___224_> Open           ${MODINSTALL10v5}/modlib/xs4.mat
+rdrrwgh_268_> Number of residue types:       21
+loopmodel__W> The class 'loopmodel' is deprecated; use 'LoopModel' instead
+openf___224_> Open           6VR1.ali
+
+Dynamically allocated memory at   amaxalignment [B,KiB,MiB]:       520337     508.142     0.496
+
+Dynamically allocated memory at   amaxalignment [B,KiB,MiB]:       521787     509.558     0.498
+
+Dynamically allocated memory at   amaxalignment [B,KiB,MiB]:       524687     512.390     0.500
+
+Dynamically allocated memory at   amaxalignment [B,KiB,MiB]:       530487     518.054     0.506
+
+Dynamically allocated memory at   amaxalignment [B,KiB,MiB]:       659695     644.233     0.629
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:       659723     644.261     0.629
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:       659751     644.288     0.629
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:       659779     644.315     0.629
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:       659807     644.343     0.629
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:       661307     645.808     0.631
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:       662815     647.280     0.632
+
+Read the alignment from file       : 6VR1.ali
+
+Total number of alignment positions:   378
+
+  #  Code        #_Res #_Segm PDB_code    Name
+-------------------------------------------------------------------------------
+  1       6W51     376      3    6W51.pdb
+  2       6VR1     378      3
+check_a_343_> >> BEGINNING OF COMMAND
+openf___224_> Open           6W51.pdb
+readlinef__W> File: 6W51.pdb, Line: 1
+              Modeller will only read the first 80 characters of this line.
+
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       777340     759.121     0.741
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:       777340     759.121     0.741
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       777511     759.288     0.741
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       778361     760.118     0.742
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       779619     761.347     0.744
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       781523     763.206     0.745
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:       781523     763.206     0.745
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       781613     763.294     0.745
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       784469     766.083     0.748
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:       784469     766.083     0.748
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       784604     766.215     0.748
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       788888     770.398     0.752
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:       788888     770.398     0.752
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       789086     770.592     0.753
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       795512     776.867     0.759
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:       795512     776.867     0.759
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       795809     777.157     0.759
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       805431     786.554     0.768
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:       805431     786.554     0.768
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       805881     786.993     0.769
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       820331     801.104     0.782
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:       820331     801.104     0.782
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       821006     801.764     0.783
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       842664     822.914     0.804
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:       842664     822.914     0.804
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       843672     823.898     0.805
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       876176     855.641     0.836
+readlinef__W> File: 6W51.pdb, Line: 2203
+              Modeller will only read the first 80 characters of this line.
+
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:       876176     855.641     0.836
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       876176     855.641     0.836
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:       876176     855.641     0.836
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       877688     857.117     0.837
+
+Dynamically allocated memory at amaxcoordinates [B,KiB,MiB]:       926444     904.730     0.884
+readlinef__W> File: 6W51.pdb, Line: 3040
+              Modeller will only read the first 80 characters of this line.
+
+readlinef__W> File: 6W51.pdb, Line: 3116
+              Modeller will only read the first 80 characters of this line.
+
+
+Dynamically allocated memory at   amaxstructure [B,KiB,MiB]:       925283     903.597     0.882
+
+check_ali___> Checking the sequence-structure alignment. 
+
+Implied intrachain target CA(i)-CA(i+1) distances longer than  8.0 angstroms:
+
+ALN_POS  TMPL  RID1  RID2  NAM1  NAM2     DIST
+----------------------------------------------
+END OF TABLE
+check_a_344_> << END OF COMMAND
+openf___224_> Open           ${LIB}/top_heav.lib
+read_to_681_> topology.submodel read from topology file:        3
+openf___224_> Open           ${LIB}/par.lib
+
+Dynamically allocated memory at  amaxparameters [B,KiB,MiB]:      1064535    1039.585     1.015
+
+Dynamically allocated memory at  amaxparameters [B,KiB,MiB]:      1066135    1041.147     1.017
+
+Dynamically allocated memory at  amaxparameters [B,KiB,MiB]:      1070115    1045.034     1.021
+
+Dynamically allocated memory at  amaxparameters [B,KiB,MiB]:      1072115    1046.987     1.022
+
+Dynamically allocated memory at  amaxparameters [B,KiB,MiB]:      1075115    1049.917     1.025
+
+Dynamically allocated memory at  amaxparameters [B,KiB,MiB]:      1079615    1054.312     1.030
+
+Dynamically allocated memory at  amaxparameters [B,KiB,MiB]:      1085187    1059.753     1.035
+
+Dynamically allocated memory at  amaxparameters [B,KiB,MiB]:      1087987    1062.487     1.038
+
+Dynamically allocated memory at  amaxparameters [B,KiB,MiB]:      1092187    1066.589     1.042
+
+Dynamically allocated memory at  amaxparameters [B,KiB,MiB]:      1098487    1072.741     1.048
+
+Dynamically allocated memory at  amaxparameters [B,KiB,MiB]:      1101259    1075.448     1.050
+
+Dynamically allocated memory at  amaxparameters [B,KiB,MiB]:      1102659    1076.815     1.052
+read_pa_232_> parameters    BONDS   ANGLS  DIHEDS IMPROPS    MODE
+                              227     561     661     112       0
+
+Dynamically allocated memory at       amaxmodel [B,KiB,MiB]:      1144892    1118.059     1.092
+
+Dynamically allocated memory at       amaxmodel [B,KiB,MiB]:      1362060    1330.137     1.299
+
+Dynamically allocated memory at       amaxmodel [B,KiB,MiB]:      1395948    1363.230     1.331
+
+mkilst______> segment topology constructed from sequence and RTF:
+              segments residues  atoms  bonds angles dihedrals impropers:
+                     1      270   2197   2260      0         0       988
+
+Dynamically allocated memory at       amaxmodel [B,KiB,MiB]:      1490740    1455.801     1.422
+
+patch_______> segment topology patched using RTF:  1 ;  GLY  ;  GLYP
+              segments residues  atoms  bonds angles dihedrals impropers:
+                     1      270   2197   2260   3067      3626       988
+
+
+Dynamically allocated memory at       amaxmodel [B,KiB,MiB]:      1582836    1545.738     1.510
+patch_______> segment topology patched using RTF:  270 ;  LEU  ;  CTER
+              segments residues  atoms  bonds angles dihedrals impropers:
+                     1      270   2198   2261   3069      3628       989
+
+genseg______> segment topology constructed from sequence and RTF:
+              segments residues  atoms  bonds angles dihedrals impropers:
+                     1      270   2198   2261   3069      3628       989
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:      1582864    1545.766     1.510
+
+Dynamically allocated memory at       amaxmodel [B,KiB,MiB]:      1598407    1560.944     1.524
+
+Dynamically allocated memory at       amaxmodel [B,KiB,MiB]:      1679649    1640.282     1.602
+
+Dynamically allocated memory at       amaxmodel [B,KiB,MiB]:      1692481    1652.813     1.614
+
+mkilst______> segment topology constructed from sequence and RTF:
+              segments residues  atoms  bonds angles dihedrals impropers:
+                     2      369   3026   3112   3069      3628      1364
+
+Dynamically allocated memory at       amaxmodel [B,KiB,MiB]:      1728273    1687.767     1.648
+
+patch_______> segment topology patched using RTF:  271 ;  ILE  ;  NTER
+              segments residues  atoms  bonds angles dihedrals impropers:
+                     2      369   3026   3112   4221      5001      1364
+
+
+Dynamically allocated memory at       amaxmodel [B,KiB,MiB]:      1768809    1727.353     1.687
+patch_______> segment topology patched using RTF:  369 ;  MET  ;  CTER
+              segments residues  atoms  bonds angles dihedrals impropers:
+                     2      369   3027   3113   4223      5003      1365
+
+genseg______> segment topology constructed from sequence and RTF:
+              segments residues  atoms  bonds angles dihedrals impropers:
+                     2      369   3027   3113   4223      5003      1365
+
+Dynamically allocated memory at    amaxsequence [B,KiB,MiB]:      1768837    1727.380     1.687
+
+Dynamically allocated memory at       amaxmodel [B,KiB,MiB]:      1770250    1728.760     1.688
+
+Dynamically allocated memory at       amaxmodel [B,KiB,MiB]:      1777796    1736.129     1.695
+
+Dynamically allocated memory at       amaxmodel [B,KiB,MiB]:      1787140    1745.254     1.704
+
+mkilst______> segment topology constructed from sequence and RTF:
+              segments residues  atoms  bonds angles dihedrals impropers:
+                     3      378   3103   3189   4223      5003      1394
+
+Dynamically allocated memory at       amaxmodel [B,KiB,MiB]:      1790164    1748.207     1.707
+
+patch_______> segment topology patched using RTF:  370 ;  HIS  ;  NTER
+              segments residues  atoms  bonds angles dihedrals impropers:
+                     3      378   3103   3189   4323      5117      1394
+
+
+Dynamically allocated memory at       amaxmodel [B,KiB,MiB]:      1790220    1748.262     1.707
+patch_______> segment topology patched using RTF:  378 ;  CYS  ;  CTER
+              segments residues  atoms  bonds angles dihedrals impropers:
+                     3      378   3104   3190   4325      5119      1395
+
+genseg______> segment topology constructed from sequence and RTF:
+              segments residues  atoms  bonds angles dihedrals impropers:
+                     3      378   3104   3190   4325      5119      1395
+
+Dynamically allocated memory at       amaxmodel [B,KiB,MiB]:      1816968    1774.383     1.733
+patch_______> segment topology patched using RTF:  101 164 ;  CYS  CYS  ;  DISU
+              segments residues  atoms  bonds angles dihedrals impropers:
+                     3      378   3104   3191   4327      5122      1395
+patch_______> segment topology patched using RTF:  203 259 ;  CYS  CYS  ;  DISU
+              segments residues  atoms  bonds angles dihedrals impropers:
+                     3      378   3104   3192   4329      5125      1395
+
+Dynamically allocated memory at       amaxmodel [B,KiB,MiB]:      1817216    1774.625     1.733
+patch_______> segment topology patched using RTF:  295 350 ;  CYS  CYS  ;  DISU
+              segments residues  atoms  bonds angles dihedrals impropers:
+                     3      378   3104   3193   4331      5128      1395
+patch_s_522_> Number of disulfides patched in MODEL:        3
+transfe_506_> MODEL is an average of all templates.
+transfe_511_> Number of templates for coordinate transfer:        1
+              After transferring coordinates of the equivalent template atoms,
+              there are defined, undefined atoms in MODEL:     3079       25
+openf___224_> Open           6VR1.ini
+wrpdb___568_> Residues, atoms, selected atoms:      378     3104     3104

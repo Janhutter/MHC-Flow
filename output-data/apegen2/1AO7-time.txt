@@ -1,0 +1,2 @@
+386.68user 172.81system 1:13.89elapsed 757%CPU (0avgtext+0avgdata 2726676maxresident)k
+0inputs+1320outputs (13major+5547052minor)pagefaults 0swaps

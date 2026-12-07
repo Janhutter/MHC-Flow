@@ -1,0 +1,2 @@
+347.52user 102.04system 1:40.24elapsed 448%CPU (0avgtext+0avgdata 2310356maxresident)k
+0inputs+1320outputs (13major+4401211minor)pagefaults 0swaps

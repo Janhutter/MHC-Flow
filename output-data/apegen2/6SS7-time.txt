@@ -1,0 +1,2 @@
+396.04user 151.51system 1:10.38elapsed 777%CPU (0avgtext+0avgdata 2752416maxresident)k
+0inputs+1416outputs (38major+5190389minor)pagefaults 0swaps
