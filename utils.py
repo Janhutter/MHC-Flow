@@ -335,7 +335,7 @@ def write_updated_peptide_coords_pdb_swiftmhc(
         final_positions = peptide_atom37_positions
         final_mask = peptide_atom37_mask
         final_residue_index = np.arange(1, len(peptide_aatype) + 1)
-        final_chain_index = np.zeros(len(peptide_aatype))
+        final_chain_index = np.zeros(len(peptide_aatype), dtype=int)
     else:
         # Protein is chain A (index 0), Peptide is chain B (index 1)
         final_aatype = np.concatenate([protein_data['aatype'], peptide_aatype])
@@ -345,7 +345,7 @@ def write_updated_peptide_coords_pdb_swiftmhc(
         n_prot = len(protein_data['aatype'])
         n_pep = len(peptide_aatype)
         final_residue_index = np.concatenate([np.arange(1, n_prot + 1), np.arange(1, n_pep + 1)])
-        final_chain_index = np.concatenate([np.zeros(n_prot), np.ones(n_pep)])
+        final_chain_index = np.concatenate([np.zeros(n_prot, dtype=int), np.ones(n_pep, dtype=int)])
     
     # 3) Create OpenFold Protein object
     prot_obj = protein.Protein(

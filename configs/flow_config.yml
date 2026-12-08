@@ -8,6 +8,7 @@ resume: False
 
 # Training
 num_epochs: 100 #1000 # TODO: early stopping?? -> prevent overfitting
+checkpoint_stride: 10 # Save and keep a checkpoint every 10 completed epochs
 device: 'cuda'
 gpus: 1
 

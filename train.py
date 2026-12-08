@@ -85,6 +85,14 @@ if __name__ == "__main__":
         save_last=True,
         mode="min",
     )
+    periodic_checkpoint_callback = pl.callbacks.ModelCheckpoint(
+        dirpath=Path(args.logdir, 'checkpoints'),
+        filename="periodic-{epoch:02d}",
+        every_n_epochs=getattr(args, 'checkpoint_stride', 10),
+        save_top_k=-1,
+        save_on_train_epoch_end=True,
+    )
+    callbacks = [checkpoint_callback, periodic_checkpoint_callback]
 
     # lr_monitor = pl.callbacks.LearningRateMonitor(logging_interval='epoch')
 
@@ -94,7 +102,7 @@ if __name__ == "__main__":
             max_epochs=args.num_epochs,
             logger=logger,
             # callbacks=[checkpoint_callback, lr_monitor],
-            callbacks=[checkpoint_callback],
+            callbacks=callbacks,
             enable_progress_bar=True,
             accelerator='gpu', devices=args.gpus,
             overfit_batches=args.overfit_batches,
@@ -106,7 +114,7 @@ if __name__ == "__main__":
             max_epochs=args.num_epochs,
             # logger=logger,
             # callbacks=[checkpoint_callback, lr_monitor],
-            callbacks=[checkpoint_callback],
+            callbacks=callbacks,
             enable_progress_bar=True,
             accelerator='gpu', devices=args.gpus,
             overfit_batches=args.overfit_batches,

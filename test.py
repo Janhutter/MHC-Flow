@@ -1,14 +1,12 @@
 import argparse
 from argparse import Namespace
+from contextlib import nullcontext
 from pathlib import Path
 import yaml
 import os
 import time
 import pickle
 import gzip
-
-import os
-import sys
 
 import torch
 import pytorch_lightning as pl
@@ -42,10 +40,6 @@ if __name__ == "__main__":
 
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
-    # set working directory and import modules
-    desired_directory = '/home/rhutter/MHC-Diff/'
-    os.chdir(desired_directory)
-    sys.path.insert(0, desired_directory)
     from model.lightning_module import Structure_Prediction_Model
     from dataset_8k_xray import PDB_Dataset, PDB_Dataset_swift
 
@@ -77,28 +71,32 @@ if __name__ == "__main__":
     sample_batch_size = args.sample_batch_size
     sample_savepath = args.sample_savepath
 
-    lightning_model = Structure_Prediction_Model.load_from_checkpoint(
-                    args.checkpoint,
-                    dataset=args.dataset,
-                    data_dir=args.data_dir,
-                    dataset_params=args.dataset_params,
-                    task_params=args.task_params,
-                    generative_model=args.generative_model,
-                    generative_model_params=args.generative_model_params,
-                    architecture=args.architecture,
-                    network_params=args.network_params,
-                    batch_size=args.batch_size,
-                    lr=args.lr,
-                    num_workers=args.num_workers,
-                    device=args.device,
-                    all_atom=args.all_atom,
-                    variational=args.variational,
-                    solver=args.solver,
-                    ba=args.ba,
-                    use_quat=getattr(args, 'use_quat', False),
-    )   
+    safe_globals = getattr(torch.serialization, 'safe_globals', None)
+    checkpoint_context = safe_globals([type(Path())]) if safe_globals else nullcontext()
+    with checkpoint_context:
+        lightning_model = Structure_Prediction_Model.load_from_checkpoint(
+            args.checkpoint,
+            map_location=device,
+            dataset=args.dataset,
+            data_dir=args.data_dir,
+            dataset_params=args.dataset_params,
+            task_params=args.task_params,
+            generative_model=args.generative_model,
+            generative_model_params=args.generative_model_params,
+            architecture=args.architecture,
+            network_params=args.network_params,
+            batch_size=args.batch_size,
+            lr=args.lr,
+            num_workers=args.num_workers,
+            device=device,
+            all_atom=args.all_atom,
+            variational=args.variational,
+            solver=args.solver,
+            ba=args.ba,
+            use_quat=getattr(args, 'use_quat', False),
+        )
 
-    lightning_model = lightning_model.to(device)
+    lightning_model = lightning_model.to(device).eval()
     lightning_model.setup('test')
     test_dataset = lightning_model.test_dataset
 

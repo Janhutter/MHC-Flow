@@ -13,6 +13,7 @@ import torch.nn.functional as F
 from openfold.utils.rigid_utils import Rotation
 from torch_scatter import scatter_add, scatter_mean
 
+from model.all_atom_flow import AllAtomFlow
 from model.noise_schedule import Noise_Schedule
 from utils import create_new_pdb_hdf5, create_new_pdb_hdf5_100k, create_new_pdb_hdf5_swift
 
@@ -353,7 +354,7 @@ def _compute_cross_violation_loss( #from swiftmhc
 
 
 
-class Flow_Matching_Model_all_atom(nn.Module):
+class Flow_Matching_Model_all_atom(AllAtomFlow):
     def __init__(
         self,
         neural_net: nn.Module,
@@ -408,55 +409,10 @@ class Flow_Matching_Model_all_atom(nn.Module):
         self.solver = solver
         self.ba = ba
 
-    def _center_inputs(self, molecule, protein_pocket):
-        """
-        Centers both peptide and protein coordinates based on the peptide's 
-        backbone Center of Mass (COM). This ensures translational invariance
-        and consistent coordinate systems for all-atom reconstruction and metrics.
-        """
-        # Calculate mean from peptide backbone CA positions
-        # backbone_rigid_tensor can be 4x4 [N, 4, 4] or 7-dim [N, 7]
-        # In this model, it's typically [Total_N, 4, 4] after collation
-        if molecule['backbone_rigid_tensor'].shape[-1] == 4:
-            ca_pos = molecule['backbone_rigid_tensor'][:, :3, 3] # [Total_N, 3]
-        else:
-            ca_pos = molecule['backbone_rigid_tensor'][:, 4:7] # [Total_N, 3]
-            
-        mean = scatter_mean(ca_pos, molecule['idx'], dim=0) # [Batch, 3]
-        
-        # Shift all peptide coordinates
-        molecule['x'] = molecule['x'] - mean[molecule['idx']].view(-1, 1, 3)
-        if 'atom14_gt_exists' in molecule:
-            molecule['x'] = molecule['x'] * molecule['atom14_gt_exists'].to(molecule['x'].dtype).unsqueeze(-1)
-          
-        if molecule['backbone_rigid_tensor'].shape[-1] == 4:
-            molecule['backbone_rigid_tensor'][:, :3, 3] -= mean[molecule['idx']]
-        else:
-            molecule['backbone_rigid_tensor'][:, 4:7] -= mean[molecule['idx']]
-            
-        if 'atom14_alt_gt_positions' in molecule:
-            molecule['atom14_alt_gt_positions'] = molecule['atom14_alt_gt_positions'] - mean[molecule['idx']].view(-1, 1, 3)
-            if 'atom14_gt_exists' in molecule:
-                molecule['atom14_alt_gt_positions'] = molecule['atom14_alt_gt_positions'] * molecule['atom14_gt_exists'].to(molecule['x'].dtype).unsqueeze(-1)
-
-        #TODO check 0's in positions
-
-        # Shift all protein coordinates by the SAME mean
-        protein_pocket['x'] = protein_pocket['x'] - mean[protein_pocket['idx']].view(-1, 1, 3)
-        if protein_pocket['backbone_rigid_tensor'].shape[-1] == 4:
-            protein_pocket['backbone_rigid_tensor'][:, :3, 3] -= mean[protein_pocket['idx']]
-        else:
-            protein_pocket['backbone_rigid_tensor'][:, 4:7] -= mean[protein_pocket['idx']]
-
-        return mean
-
     def forward(self, z_data, current_epoch=None, max_epochs=None, run_id=None, data_dir=None, save_pdb=False):
 
         molecule, protein_pocket = z_data
         
-        if self.com_handling != 'no_COM':
-            self._center_inputs(molecule, protein_pocket)
-
         if self.position_encoding:
             molecule_pos = molecule['pos_in_seq']
         else:
@@ -472,15 +428,18 @@ class Flow_Matching_Model_all_atom(nn.Module):
 
         mask = molecule['cross_residues_mask'].reshape(molecule['h'].shape[0], molecule['h'].shape[1])
 
+        z_t_mol_cat = torch.cat((z_t_mol['rot'], z_t_mol['trans'], z_t_mol['angles'], z_t_mol['h']), dim=-1)
+        v_hat_mol, v_hat_pro, c_s, _ = self._predict_in_peptide_frame(
+            z_t_mol_cat, z_t_pro, t, molecule['idx'], protein_pocket['idx'],
+            molecule_pos, molecule['torsion_angles_mask'], mask,
+        )
+        ba_hat = None
         if self.ba:
-            z_1_mol, z_1_pro, _, _, t_1 = self.compute_flow_match(z_data, t_is_1=True)
-            z_1_mol_cat = torch.cat((z_1_mol['rot'], z_1_mol['trans'], z_1_mol['angles'], molecule['h']), dim=-1)
-            _, _, _, ba_hat = self.neural_net(z_1_mol_cat, z_1_pro, t_1, molecule['idx'], protein_pocket['idx'], molecule_pos, molecule['torsion_angles_mask'], mask)
-        else:
-            ba_hat = None
-
-        z_t_mol_cat = torch.cat((z_t_mol['rot'], z_t_mol['trans'], z_t_mol['angles'], molecule['h']), dim=-1)
-        v_hat_mol, v_hat_pro, c_s, _ = self.neural_net(z_t_mol_cat, z_t_pro, t, molecule['idx'], protein_pocket['idx'], molecule_pos, molecule['torsion_angles_mask'], mask)
+            pose = v_hat_mol[:, :self.rot_dim + self.x_dim + self.angle_dim]
+            ba_hat = self._score_affinity(
+                pose, z_t_pro, z_t_mol['h'].flatten(0, 1),
+                molecule, protein_pocket, molecule_pos, mask,
+            )
 
         if self.training:
             loss, info = self.train_loss(molecule, z_t_mol, v_mol, 
@@ -516,10 +475,8 @@ class Flow_Matching_Model_all_atom(nn.Module):
         if protein_pocket['backbone_rigid_tensor'].shape[0] != batch_size:
             protein_pocket['backbone_rigid_tensor'] = protein_pocket['backbone_rigid_tensor'].view(batch_size, size_pro, *protein_pocket['backbone_rigid_tensor'].shape[1:])
     
-        # molecule['x'] = molecule['x'] / self.norm_values[0]
-        molecule['h'] = molecule['h'] / self.norm_values[1]
-        # protein_pocket['x'] = protein_pocket['x'] / self.norm_values[0]
-        protein_pocket['h'] = protein_pocket['h'] / self.norm_values[1]
+        peptide_features = molecule['h'] / self.norm_values[1]
+        pocket_features = protein_pocket['h'] / self.norm_values[1]
 
         # sample t ~ U(0,...,T) for each graph individually
         t_low = 0 if self.training else 1
@@ -544,7 +501,7 @@ class Flow_Matching_Model_all_atom(nn.Module):
         trans_peptide = T_peptide[:,:,4:]
         T_peptide = torch.cat((rot_peptide, trans_peptide), dim=-1)
         
-        xh_mol = torch.cat((T_peptide, angles, molecule['h']), dim=-1)
+        xh_mol = torch.cat((T_peptide, angles, peptide_features), dim=-1)
 
         # Rotation and translation of protein
         protein_backbone_rigid_tensor = protein_pocket['backbone_rigid_tensor']
@@ -556,11 +513,9 @@ class Flow_Matching_Model_all_atom(nn.Module):
         trans_protein = T_protein[:,:,4:]
         T_protein = torch.cat((rot_protein, trans_protein), dim=-1)
 
-        xh_pro = torch.cat((T_protein, protein_pocket['h']), dim=-1)
+        xh_pro = torch.cat((T_protein, pocket_features), dim=-1)
 
-        # Get rotation and translation noise
-        z_trans = torch.randn((*molecule['h'].shape[:-1], 3), device=device)
-        z_trans = z_trans - scatter_mean(z_trans.view(-1, 3), molecule['idx'], dim=0)[molecule['idx']].view(z_trans.shape)
+        z_trans = self._sample_translations(molecule, protein_pocket, trans_protein)
         rotmats_0 = _uniform_so3(molecule['h'].shape[0], molecule['h'].shape[1], device)
         rotquats_0 = safe_rot_to_quat(rotmats_0)
         rotquats_0_flat = rotquats_0.view(rotquats_0.shape[0], rotquats_0.shape[1], 4)
@@ -617,7 +572,7 @@ class Flow_Matching_Model_all_atom(nn.Module):
             "rot": rotquats_t_flat,
             "trans": T_peptide_t[:,:,self.rot_dim:],
             "angles": angles_t,
-            "h": molecule['h']
+            "h": peptide_features
         }
         z_t_pro = xh_pro.clone().detach()
 
@@ -707,21 +662,9 @@ class Flow_Matching_Model_all_atom(nn.Module):
             run_id=None, data_dir=None, save_pdb=False
     ):
         print(' ')
-        batch_size = len(molecule['affinity'])
+        batch_size = molecule['size'].numel()
         size_mol = molecule['size'][0]
-
-        if self.ba:
-            ba = molecule['affinity']
-            ba_hat = ba_hat.squeeze(-1)
-            error_ba = torch.mean((ba - ba_hat) ** 2, dim=-1)
-            print(f"BA RMSE mean: {torch.sqrt(error_ba.mean() + 1e-8)}")
-
-            print(f"{ba_hat[0]=}, {ba[0]=}")
-            affinity_loss = _regression_loss_function(ba_hat.float(), ba.float())
-            print(f"BA Loss: {affinity_loss.mean()}")
-        else:
-            error_ba = 0
-            affinity_loss = 0
+        affinity_loss, error_ba = self._affinity_loss(molecule, ba_hat, _regression_loss_function)
 
         if self.variational:
             T_peptide = Rigid.from_tensor_4x4(molecule['backbone_rigid_tensor']).to_tensor_7()
@@ -961,20 +904,9 @@ class Flow_Matching_Model_all_atom(nn.Module):
             run_id=None, data_dir=None, save_pdb=False
     ):
         print(' ')
-        batch_size = len(molecule['affinity'])
+        batch_size = molecule['size'].numel()
         size_mol = molecule['size'][0]
-
-        if self.ba:
-            ba = molecule['affinity']
-            ba_hat = ba_hat.squeeze(-1)
-            error_ba = torch.mean((ba - ba_hat) ** 2, dim=-1)
-            print(f"BA RMSE mean: {torch.sqrt(error_ba.mean())}")
-
-            affinity_loss = _regression_loss_function(ba_hat.float(), ba.float())
-            print(f"BA Loss: {affinity_loss.mean()}")
-        else:
-            error_ba = 0
-            affinity_loss = 0
+        affinity_loss, error_ba = self._affinity_loss(molecule, ba_hat, _regression_loss_function)
 
         if self.variational:
             T_peptide = Rigid.from_tensor_4x4(molecule['backbone_rigid_tensor']).to_tensor_7()
@@ -1130,7 +1062,7 @@ class Flow_Matching_Model_all_atom(nn.Module):
         mask = molecule['cross_residues_mask'].reshape(molecule['h'].shape[0], molecule['h'].shape[1])
 
         # use neural network to predict noise for t = 0
-        v_hat_0_mol, v_hat_0_pro, _, _ = self.neural_net(z_0_mol, z_0_pro, t_0, molecule['idx'], protein_pocket['idx'], molecule_pos, molecule['torsion_angles_mask'], mask)
+        v_hat_0_mol, v_hat_0_pro, _, _ = self._predict_in_peptide_frame(z_0_mol, z_0_pro, t_0, molecule['idx'], protein_pocket['idx'], molecule_pos, molecule['torsion_angles_mask'], mask)
         v_hat_0_mol = v_hat_0_mol.reshape(-1, v_hat_0_mol.shape[-1])
         v_hat_0_mol_quat = F.normalize(v_hat_0_mol[:, :self.rot_dim], dim=-1, eps=1e-6)  # [B*N, 4]
         v_hat_0_mol_trans = v_hat_0_mol[:, self.rot_dim:self.rot_dim+self.x_dim]
@@ -1511,7 +1443,7 @@ class Flow_Matching_Model_all_atom(nn.Module):
     @torch.no_grad()
     def sample_structure(self, num_samples, molecule, protein_pocket, sampling_without_noise, data_dir, run_id, save_trajectory=False, fold=None):
         
-        device = molecule['x'].device
+        device = protein_pocket['x'].device
         num_graphs = molecule['size'].size(0)
         
         if self.position_encoding:
@@ -1522,35 +1454,15 @@ class Flow_Matching_Model_all_atom(nn.Module):
         size_mol = molecule['size'][0]
         size_pro = protein_pocket['size'][0]
 
-        if self.com_handling != 'no_COM':
-            mean_shift = self._center_inputs(molecule, protein_pocket)
-
         if molecule['h'].shape[0] != num_graphs:
             molecule['h'] = molecule['h'].view(num_graphs, size_mol, *molecule['h'].shape[1:])
         if protein_pocket['h'].shape[0] != num_graphs:
             protein_pocket['h'] = protein_pocket['h'].view(num_graphs, size_pro, *protein_pocket['h'].shape[1:])
-        if molecule['torsion_angles_sin_cos'].shape[0] != num_graphs:
-            molecule['torsion_angles_sin_cos'] = molecule['torsion_angles_sin_cos'].view(num_graphs, size_mol, *molecule['torsion_angles_sin_cos'].shape[1:])
-        if molecule['backbone_rigid_tensor'].shape[0] != num_graphs:
-            molecule['backbone_rigid_tensor'] = molecule['backbone_rigid_tensor'].view(num_graphs, size_mol, *molecule['backbone_rigid_tensor'].shape[1:])
         if 'torsion_angles_mask' in molecule and molecule['torsion_angles_mask'].shape[0] != num_graphs:
             molecule['torsion_angles_mask'] = molecule['torsion_angles_mask'].view(num_graphs, size_mol, 7)
         if protein_pocket['backbone_rigid_tensor'].shape[0] != num_graphs:
             protein_pocket['backbone_rigid_tensor'] = protein_pocket['backbone_rigid_tensor'].view(num_graphs, size_pro, *protein_pocket['backbone_rigid_tensor'].shape[1:])
 
-        # Generate random initial positions and orientations
-        z_trans = torch.randn((*molecule['h'].shape[:-1], 3), device=device)
-        z_trans = z_trans - scatter_mean(z_trans.view(-1, 3), molecule['idx'], dim=0)[molecule['idx']].view(z_trans.shape)
-        rotmats_0 = _uniform_so3(molecule['h'].shape[0], molecule['h'].shape[1], device)
-        # Store as quaternions (4-dim) for quat variant
-        rotquats_0 = safe_rot_to_quat(rotmats_0)
-        rotquats_0 = rotquats_0.view(rotquats_0.shape[0], rotquats_0.shape[1], 4)
-        T_peptide_z = torch.cat((rotquats_0, z_trans), dim=-1)
-
-        # mol_norm_x = molecule['x'] / self.norm_values[0]
-        protein_pocket['x'] = protein_pocket['x'] / self.norm_values[0]
-        protein_pocket['h'] = protein_pocket['h'] / self.norm_values[1]
-        
         # Get protein rotation and translation 
         protein_backbone_rigid_tensor = protein_pocket['backbone_rigid_tensor']
         T_protein = Rigid.from_tensor_4x4(protein_backbone_rigid_tensor)
@@ -1562,7 +1474,15 @@ class Flow_Matching_Model_all_atom(nn.Module):
         trans_protein = T_protein[:,:,4:]
         T_protein = torch.cat((rot_protein, trans_protein), dim=-1)
 
-        xh_pro = torch.cat((T_protein, protein_pocket['h']), dim=-1)
+        xh_pro = torch.cat((T_protein, protein_pocket['h'] / self.norm_values[1]), dim=-1)
+
+        # Initialize peptide translations at the MHC pocket center.
+        z_trans = self._sample_translations(molecule, protein_pocket, trans_protein)
+        rotmats_0 = _uniform_so3(molecule['h'].shape[0], molecule['h'].shape[1], device)
+        # Store as quaternions (4-dim) for quat variant
+        rotquats_0 = safe_rot_to_quat(rotmats_0)
+        rotquats_0 = rotquats_0.view(rotquats_0.shape[0], rotquats_0.shape[1], 4)
+        T_peptide_z = torch.cat((rotquats_0, z_trans), dim=-1)
 
         if self.features_fixed:
             z_h_mol = (molecule['h'] / self.norm_values[1]).clone().detach()
@@ -1582,12 +1502,6 @@ class Flow_Matching_Model_all_atom(nn.Module):
         current_xh_mol = current_xh_mol.reshape(-1, current_xh_mol.shape[-1])
         xh_pro = xh_pro.reshape(-1, xh_pro.shape[-1])
 
-        # Get target peptide rotation and translation 
-        peptide_backbone_rigid_tensor = molecule['backbone_rigid_tensor']
-        T_peptide = Rigid.from_tensor_4x4(peptide_backbone_rigid_tensor)
-        T_peptide = T_peptide.to_tensor_7()
-
-        print('using solver', self.solver)
         if self.solver == "loop":
 
             steps = self.T // self.sampling_stepsize
@@ -1604,7 +1518,7 @@ class Flow_Matching_Model_all_atom(nn.Module):
                 current_h_mol = current_xh_mol[:, self.rot_dim+self.x_dim+self.angle_dim:]  
 
                 # Predict velocity v_hat
-                v_hat_mol, _, c_s, ba_hat = self.neural_net(
+                v_hat_mol, _, c_s, _ = self._predict_in_peptide_frame(
                     current_xh_mol, xh_pro, t_array, 
                     molecule['idx'], protein_pocket['idx'], molecule_pos, molecule['torsion_angles_mask']
                 )
@@ -1639,9 +1553,7 @@ class Flow_Matching_Model_all_atom(nn.Module):
                 alpha_next = alpha_t + dt * omega
                 current_angle_mol = torch.stack([torch.sin(alpha_next), torch.cos(alpha_next)], dim=-1).view(-1, self.angle_dim)
 
-                if self.features_fixed:
-                    current_h_mol = v_hat_mol_h
-                else:
+                if not self.features_fixed:
                     current_h_mol += dt * v_hat_mol_h / max(1 - t_val, 1.0 / steps)
 
                 current_xh_mol = torch.cat((current_rot_quat, current_trans_mol, current_angle_mol, current_h_mol), dim=-1)
@@ -1649,7 +1561,7 @@ class Flow_Matching_Model_all_atom(nn.Module):
         elif self.solver in ("euler", "rk4"):
 
             ode_func = ODEWrapper(
-                self, T_peptide, xh_pro, molecule, molecule_pos, protein_pocket, 
+                self, xh_pro, molecule, molecule_pos, protein_pocket,
                 step_size=(1.0 / self.T), rot_dim=self.rot_dim, x_dim=self.x_dim, angle_dim=self.angle_dim,
                 angle_mask=molecule['torsion_angles_mask'], variational=self.variational
             )
@@ -1716,118 +1628,64 @@ class Flow_Matching_Model_all_atom(nn.Module):
             angles_hat = angles_hat * mask
         angles_hat = angles_hat.view(-1, 14)
 
-        h_mol_final = current_xh_mol[:,self.rot_dim+self.x_dim+self.angle_dim:] * self.norm_values[0]
-        x_pro_final = protein_pocket['x']
-        h_pro_final = xh_pro[:,self.rot_dim+self.x_dim:] * self.norm_values[0]
-        
+        predicted_pose = torch.cat((quat_hat, trans_hat, angles_hat), dim=-1)
         T_peptide_hat = torch.cat((quat_hat, trans_hat), dim=-1)
+        x_hat_mol, _, _ = self.predict_pos(molecule, T_peptide_hat, angles_hat)
+        x_hat_mol = x_hat_mol.reshape(-1, 3)
 
-        if not self.features_fixed:
-            h_mol_final = F.one_hot(torch.argmax(current_xh_mol[:, self.x_dim:], dim=1), self.num_atoms)
-        else:
-            h_mol_final = molecule['h'] 
+        atom_mask = molecule.get('atom14_gt_exists')
+        if atom_mask is not None:
+            x_hat_mol = x_hat_mol * atom_mask.reshape(-1, 1)
 
-        h_pro_final = h_pro_final.unsqueeze(1).expand(-1, x_pro_final.shape[1], -1)
-        xh_pro_final = torch.cat([x_pro_final, h_pro_final], dim=-1)
+        h_mol_final = molecule['h'].reshape(-1, self.num_atoms).repeat_interleave(14, dim=0)
+        xh_mol_final = torch.cat((x_hat_mol, h_mol_final), dim=-1)
+        x_pro_final = protein_pocket['x']
+        h_pro_final = protein_pocket['h'].reshape(-1, 1, self.num_residues)
+        xh_pro_final = torch.cat((x_pro_final, h_pro_final.expand(-1, x_pro_final.shape[1], -1)), dim=-1)
 
-        print(f"quat_true: {T_peptide[0, 0, :4]}")
-        print(f"quat_hat: {quat_hat[0]}")
-        print(f"trans_true: {T_peptide[0, 0, 4:]}")
-        print(f"trans_hat: {trans_hat[0]}")
-        print(f"angles_true: {molecule['torsion_angles_sin_cos'][0][0]}")
-        print(f"angles_hat: {angles_hat[0].view(7, 2)}")
-        
-        # Calculate final position of peptide from predicted rotaiton, translation and angles
-        x_hat_mol, angles_hat, sidechain_frames = self.predict_pos(molecule, T_peptide_hat, angles_hat)
-        h_mol_final = h_mol_final.unsqueeze(2).expand(-1, -1, x_hat_mol.shape[2], -1)
-        x_hat_mol = x_hat_mol.reshape(-1, x_hat_mol.shape[-2], x_hat_mol.shape[-1])
-        x_hat_mol = x_hat_mol.reshape(-1, x_hat_mol.shape[-1])
-        
-        h_mol_final = h_mol_final.reshape(-1, h_mol_final.shape[-1])
+        mask = molecule['cross_residues_mask'].reshape(molecule['h'].shape[:2])
 
-        if self.com_handling != 'no_COM':
-            # Unshift coordinates back to the original frame
-            idx_mol_14 = molecule['idx'].repeat_interleave(14)
-            x_hat_mol = x_hat_mol + mean_shift[idx_mol_14]
-            molecule['x'] = molecule['x'] + mean_shift[molecule['idx']].view(-1, 1, 3)
-            
-            mol_shift = mean_shift[molecule['idx']].view(num_graphs, size_mol, 3)
-            if molecule['backbone_rigid_tensor'].shape[-1] == 4:
-                molecule['backbone_rigid_tensor'][..., :3, 3] += mol_shift
-            else:
-                molecule['backbone_rigid_tensor'][..., 4:7] += mol_shift
-                
-            protein_pocket['x'] = protein_pocket['x'] + mean_shift[protein_pocket['idx']].view(-1, 1, 3)
-            pro_shift = mean_shift[protein_pocket['idx']].view(num_graphs, size_pro, 3)
-            if protein_pocket['backbone_rigid_tensor'].shape[-1] == 4:
-                protein_pocket['backbone_rigid_tensor'][..., :3, 3] += pro_shift
-            else:
-                protein_pocket['backbone_rigid_tensor'][..., 4:7] += pro_shift
-
-        # Mask out non-existent atoms
-        if 'atom14_gt_exists' in molecule:
-            mask = molecule['atom14_gt_exists'].view(-1, 1)
-            x_hat_mol = x_hat_mol * mask
-            molecule['x'] = molecule['x'].view(-1, 3) * mask
-            molecule['x'] = molecule['x'].view(-1, 14, 3)
-
-        xh_mol_final = torch.cat([x_hat_mol, h_mol_final], dim=-1)
-
-        mask = molecule['cross_residues_mask'].reshape(molecule['h'].shape[0], molecule['h'].shape[1])
-        
         # Time the BA prediction separately
         if device.type == 'cuda':
             torch.cuda.synchronize()
         t_before_ba = time.time()
         
         if self.ba:
-            z_final_mol = torch.cat((
-                quat_hat,
-                trans_hat,
-                angles_hat.reshape(-1, self.angle_dim),
-                molecule['h'].reshape(-1, molecule['h'].shape[-1])
-            ), dim=-1)
-            z_final_pro = xh_pro.reshape(-1, xh_pro.shape[-1])
-            t_final = torch.ones((num_graphs, 1, 1), device=device)
-            
-            quat_mol_true = T_peptide[:, :, :4].reshape(-1, 4)
-            trans_mol_true = T_peptide[:, :, 4:].reshape(-1, 3)
-            angles_mol_true = molecule['torsion_angles_sin_cos'].reshape(-1, 14)
-            h_mol_true = molecule['h'].reshape(-1, molecule['h'].shape[-1])
-            xh_mol_true = torch.cat([quat_mol_true, trans_mol_true, angles_mol_true, h_mol_true], dim=-1)
-
-            _, _, _, ba_hat = self.neural_net(
-                z_final_mol, z_final_pro, t_final, 
-                molecule['idx'], protein_pocket['idx'], 
-                molecule_pos, molecule['torsion_angles_mask'], mask
+            peptide_features = z_h_mol.flatten(0, 1)
+            ba_hat = self._score_affinity(
+                predicted_pose, xh_pro, peptide_features, molecule, protein_pocket, molecule_pos, mask,
             )
-            _, _, _, ba_true_struct = self.neural_net(
-                xh_mol_true, z_final_pro, t_final, 
-                molecule['idx'], protein_pocket['idx'], 
-                molecule_pos, molecule['torsion_angles_mask'], mask
-            )
+            target_pose = self._target_pose(molecule)
+            ba_true_struct = torch.full_like(ba_hat, float('nan'))
+            if target_pose is not None:
+                ba_true_struct = self._score_affinity(
+                    target_pose, xh_pro, peptide_features, molecule, protein_pocket, molecule_pos, mask,
+                )
         else:
             ba_hat = torch.zeros(num_graphs, device=device)
-            ba_true_struct = torch.zeros(num_graphs, device=device)
-        
+            ba_true_struct = torch.zeros_like(ba_hat)
+
         if device.type == 'cuda':
             torch.cuda.synchronize()
         t_after_ba = time.time()
         ba_time = t_after_ba - t_before_ba
         
         print(f"ba_hat: {ba_hat[0]}")
-        ba_true = molecule['affinity']
-        print(f"ba_true: {ba_true[0]}")
-        ba = {"ba_hat": ba_hat, "ba_true": ba_true, "ba_true_struct": ba_true_struct, "ba_time": ba_time}
+        ba = {"ba_hat": ba_hat, "ba_true": molecule.get('affinity'),
+              "ba_true_struct": ba_true_struct, "ba_time": ba_time}
 
-        self.safe_pdbs(xh_mol_final, molecule, run_id, data_dir, time_step='F', atom_level=True, save_peptide_only=True, fold=fold)
-        self.safe_pdbs(molecule['x'].reshape(-1, 3), molecule, run_id, data_dir, time_step='GT', atom_level=True, save_peptide_only=True, fold=fold)
-        
-        if 'backbone_rigid_tensor' in molecule and molecule['backbone_rigid_tensor'] is not None:
-            T_peptide_true = Rigid.from_tensor_4x4(molecule['backbone_rigid_tensor']).to_tensor_7()
-            angles_true = molecule['torsion_angles_sin_cos']
-            x_true_recon, _, _ = self.predict_pos(molecule, T_peptide_true, angles_true)
-            self.safe_pdbs(x_true_recon.reshape(-1, 3), molecule, run_id, data_dir, time_step='RECON', atom_level=True, save_peptide_only=True, fold=fold)
+        if data_dir is not None:
+            self.safe_pdbs(xh_mol_final, molecule, run_id, data_dir, time_step='F',
+                           atom_level=True, save_peptide_only=True, fold=fold)
+            if molecule.get('x') is not None:
+                self.safe_pdbs(molecule['x'].reshape(-1, 3), molecule, run_id, data_dir, time_step='GT',
+                               atom_level=True, save_peptide_only=True, fold=fold)
+            if molecule.get('backbone_rigid_tensor') is not None and molecule.get('torsion_angles_sin_cos') is not None:
+                frames = molecule['backbone_rigid_tensor'].reshape(-1, 4, 4)
+                T_peptide_true = Rigid.from_tensor_4x4(frames).to_tensor_7()
+                x_true_recon, _, _ = self.predict_pos(molecule, T_peptide_true, molecule['torsion_angles_sin_cos'])
+                self.safe_pdbs(x_true_recon.reshape(-1, 3), molecule, run_id, data_dir, time_step='RECON',
+                               atom_level=True, save_peptide_only=True, fold=fold)
 
         return (xh_mol_final, xh_pro_final, c_s, ba)
     
@@ -1941,10 +1799,9 @@ class Flow_Matching_Model_all_atom(nn.Module):
 
 
 class ODEWrapper(nn.Module):
-    def __init__(self, model, T_peptide, xh_pro, molecule, molecule_pos, protein_pocket, step_size, rot_dim=9, x_dim=3, angle_dim=14, angle_mask=None, variational=True):
+    def __init__(self, model, xh_pro, molecule, molecule_pos, protein_pocket, step_size, rot_dim=9, x_dim=3, angle_dim=14, angle_mask=None, variational=True):
         super().__init__()
         self.model = model
-        self.T_peptide = T_peptide
         self.xh_pro = xh_pro
         self.molecule_idx = molecule['idx']
         self.protein_idx = protein_pocket['idx']
@@ -1962,7 +1819,7 @@ class ODEWrapper(nn.Module):
     def forward(self, t, xh_mol):
         t_vec = torch.full((self.num_graphs, 1, 1), fill_value=t.item(), device=xh_mol.device)
 
-        v_hat_mol, _, c_s, _ = self.model.neural_net(
+        v_hat_mol, _, c_s, _ = self.model._predict_in_peptide_frame(
             xh_mol, self.xh_pro, t_vec, 
             self.molecule_idx, self.protein_idx, self.molecule_pos, self.angle_mask
         )

@@ -182,7 +182,7 @@ class Structure_Prediction_Model(pl.LightningModule):
         function to unpack the molecule and it's protein
         '''
         molecule = {
-            'x': data['peptide_positions'].to(self.device, FLOAT_TYPE),
+            'x': data['peptide_positions'].to(self.device, FLOAT_TYPE) if 'peptide_positions' in data else None,
             'h': data['peptide_features'].to(self.device, FLOAT_TYPE),
             'size': data['num_peptide_residues'].to(self.device, INT_TYPE),
             'idx': data['peptide_idx'].to(self.device, INT_TYPE),
