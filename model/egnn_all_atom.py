@@ -10,6 +10,17 @@ import math
 from torch.nn.utils.parametrizations import orthogonal
 
 from ReQFlow.so3_utils import rotmat_to_rotvec, rotvec_to_rotmat
+from model.egnn import (
+    _GCL,
+    _GNN,
+    _SinusoidsEmbeddingNew,
+    _CoordinateUpdate,
+    _EGNN,
+    _EquivariantBlock,
+    _centered_cross,
+    _coord2diff,
+    _reduce_segments,
+)
 
 
 def rotation_6d_to_matrix(d6):
@@ -56,74 +67,34 @@ def norm_angle(s):
     return s
 
 
-class GCL(nn.Module):
+class _AllAtomGCL(_GCL):
+    @staticmethod
+    def _segment_sum(data, segment_ids, num_segments, normalization_factor, aggregation_method):
+        return unsorted_segment_sum(data, segment_ids, num_segments, normalization_factor, aggregation_method)
+
+
+class GCL(_AllAtomGCL):
     def __init__(self, input_nf, output_nf, hidden_nf, normalization_factor, aggregation_method,
                  edges_in_d=0, nodes_att_dim=0, act_fn=nn.SiLU(), attention=False):
-        super(GCL, self).__init__()
-        input_edge = input_nf * 2
-        self.normalization_factor = normalization_factor
-        self.aggregation_method = aggregation_method
-        self.attention = attention
-
-        self.edge_mlp = nn.Sequential(
-            nn.Linear(input_edge + edges_in_d, hidden_nf),
-            act_fn,
-            nn.Linear(hidden_nf, hidden_nf),
-            act_fn)
-
-        self.node_mlp = nn.Sequential(
-            nn.Linear(hidden_nf + input_nf + nodes_att_dim, hidden_nf),
-            act_fn,
-            nn.Linear(hidden_nf, output_nf))
-
-        if self.attention:
-            self.att_mlp = nn.Sequential(
-                nn.Linear(hidden_nf, 1),
-                nn.Sigmoid())
-
-    def edge_model(self, source, target, edge_attr, edge_mask):
-        if edge_attr is None:
-            out = torch.cat([source, target], dim=1)
-        else:
-            out = torch.cat([source, target, edge_attr], dim=1)
-        mij = self.edge_mlp(out)
-
-        if self.attention:
-            att_val = self.att_mlp(mij)
-            out = mij * att_val
-        else:
-            out = mij
-
-        if edge_mask is not None:
-            out = out * edge_mask
-        return out, mij
-
-    def node_model(self, x, edge_index, edge_attr, node_attr):
-        row, col = edge_index
-        agg = unsorted_segment_sum(edge_attr, row, num_segments=x.size(0),
-                                   normalization_factor=self.normalization_factor,
-                                   aggregation_method=self.aggregation_method)
-        if node_attr is not None:
-            agg = torch.cat([x, agg, node_attr], dim=1)
-        else:
-            agg = torch.cat([x, agg], dim=1)
-        out = x + self.node_mlp(agg)
-        return out, agg
-
-    def forward(self, h, edge_index, edge_attr=None, node_attr=None, node_mask=None, edge_mask=None):
-        row, col = edge_index
-        edge_feat, mij = self.edge_model(h[row], h[col], edge_attr, edge_mask)
-        h, agg = self.node_model(h, edge_index, edge_feat, node_attr)
-        if node_mask is not None:
-            h = h * node_mask
-        return h, mij
+        super().__init__(input_nf, output_nf, hidden_nf, normalization_factor, aggregation_method,
+                         edges_in_d, nodes_att_dim, act_fn, attention)
 
 
-class EquivariantUpdate(nn.Module):
+class _AllAtomSinusoidsEmbedding(_SinusoidsEmbeddingNew):
+    _eps = 1e-5
+
+
+class SinusoidsEmbeddingNew(_AllAtomSinusoidsEmbedding):
+    pass
+
+
+class _AllAtomUpdate(_CoordinateUpdate):
+    _ba_uses_updated_rotations_and_angles = False
+
     def __init__(self, hidden_nf, normalization_factor, aggregation_method,
                  edges_in_d=1, act_fn=nn.SiLU(), tanh=False, coords_range=10.0,
                  reflection_equiv=True, variational=True, ba=False):
-        super(EquivariantUpdate, self).__init__()
+        super().__init__()
         self.tanh = tanh
         self.coords_range = coords_range
         self.reflection_equiv = reflection_equiv
@@ -197,25 +168,41 @@ class EquivariantUpdate(nn.Module):
                     torch.nn.ReLU(),
                     torch.nn.Linear(64, 64),
                 ).to(checkpoint_weight.device)
-        super(EquivariantUpdate, self)._load_from_state_dict(
+        super()._load_from_state_dict(
             state_dict, prefix, local_metadata, strict,
             missing_keys, unexpected_keys, error_msgs
         )
+
+    def _rotation_matrix(self, rot):
+        return rot
+
+    def _rotation_output(self, rot_mat):
+        return rot_mat
+
+    @staticmethod
+    def _relative_rotation(rot, row, col):
+        rot_diff = torch.bmm(rot[row].transpose(-2, -1), rot[col])
+        rot_diff = rotmat_to_rotvec(rot_diff)
+        dist_sq = torch.sum(rot_diff**2, dim=-1, keepdim=True)
+        return rot_diff, dist_sq
+
+    def _angle_difference(self, a, row, col):
+        a_row = a[row].view(-1, 7, 2)
+        a_col = a[col].view(-1, 7, 2)
+        sin_diff = a_row[..., 0] * a_col[..., 1] - a_row[..., 1] * a_col[..., 0]
+        cos_diff = a_row[..., 1] * a_col[..., 1] + a_row[..., 0] * a_col[..., 0]
+        angle_diff = torch.stack([sin_diff, cos_diff], dim=-1).view(-1, self.angle_dim)
+        return angle_diff
 
     def message(self, h, x, rot, a, edge_index, coord_diff, coord_cross,
                               edge_attr, edge_mask, update_coords_mask, mol_dim):
 
         row, col = edge_index
 
-        rot_diff = torch.bmm(rot[row].transpose(-2, -1), rot[col])
-        rot_diff = rotmat_to_rotvec(rot_diff)
-        dist_sq = torch.sum(rot_diff**2, dim=-1, keepdim=True)
+        rot_mat = self._rotation_matrix(rot)
+        _, dist_sq = self._relative_rotation(rot_mat, row, col)
 
-        a_row = a[row].view(-1, 7, 2) 
-        a_col = a[col].view(-1, 7, 2) 
-        sin_diff = a_row[..., 0] * a_col[..., 1] - a_row[..., 1] * a_col[..., 0]
-        cos_diff = a_row[..., 1] * a_col[..., 1] + a_row[..., 0] * a_col[..., 0]
-        angle_diff = torch.stack([sin_diff, cos_diff], dim=-1).view(-1,self.angle_dim) 
+        angle_diff = self._angle_difference(a, row, col)
 
         m = torch.cat([h[row], h[col], edge_attr, dist_sq, angle_diff], dim=1)
 
@@ -223,30 +210,10 @@ class EquivariantUpdate(nn.Module):
 
     def coord_model(self, h, x, m, edge_index, coord_diff, coord_cross,
                     edge_attr, edge_mask, update_coords_mask=None, mol_dim=None):
-        row, col = edge_index
-        input_tensor = torch.cat([h[row], h[col], edge_attr], dim=1)
-
-        if self.tanh:
-            l = torch.tanh(self.coord_mlp(input_tensor))
-            trans = coord_diff * l * self.coords_range
-        else:
-            trans = coord_diff * self.coord_mlp(input_tensor)
-
-        if not self.reflection_equiv:
-            phi_cross = self.cross_product_mlp(input_tensor)
-            if self.tanh:
-                phi_cross = torch.tanh(phi_cross) * self.coords_range
-            trans = trans + coord_cross * phi_cross
-
-        if edge_mask is not None:
-            trans = trans * edge_mask
-
-        agg = unsorted_segment_sum(trans, row, num_segments=x.size(0),
-                                   normalization_factor=self.normalization_factor,
-                                   aggregation_method=self.aggregation_method)
-
-        if update_coords_mask is not None:
-            agg = update_coords_mask * agg
+        agg = self._coord_aggregation(
+            h, edge_index, coord_diff, coord_cross, edge_attr, edge_mask,
+            update_coords_mask, x, unsorted_segment_sum,
+        )
 
         agg = torch.clamp(agg, min=-20.0, max=20.0)
 
@@ -259,9 +226,8 @@ class EquivariantUpdate(nn.Module):
                     mol_dim=None):
 
         row, col = edge_index
-        rot_diff = torch.bmm(rot[row].transpose(-2, -1), rot[col])
-        rot_diff = rotmat_to_rotvec(rot_diff)
-        dist_sq = torch.sum(rot_diff**2, dim=-1, keepdim=True)
+        rot_mat = self._rotation_matrix(rot)
+        rot_diff, dist_sq = self._relative_rotation(rot_mat, row, col)
         input_tensor = torch.cat([h[row], h[col], edge_attr, dist_sq], dim=-1)
         rot_matrix = self.rot_mlp(input_tensor)
 
@@ -283,26 +249,22 @@ class EquivariantUpdate(nn.Module):
             agg = update_coords_mask * agg
 
         agg = rotvec_to_rotmat(agg)
-        rot = torch.einsum("ijk, ikn -> ijn", rot, agg)
+        rot_mat = torch.einsum("ijk, ikn -> ijn", rot_mat, agg)
         
-        rot_peptide = rot[:mol_dim]
+        rot_peptide = rot_mat[:mol_dim]
         d6_x = rot_peptide[:, :, 0]
         d6_y = rot_peptide[:, :, 1]
         d6 = torch.cat([d6_x, d6_y], dim=-1)
         rot_peptide = rotation_6d_to_matrix(d6)
-        rot = torch.cat([rot_peptide, rot[mol_dim:]], dim=0)
+        rot_mat = torch.cat([rot_peptide, rot_mat[mol_dim:]], dim=0)
 
-        return rot
+        return self._rotation_output(rot_mat)
     
     def angle_model(self, h, a, m, edge_index, coord_diff, coord_cross,
                     edge_attr, edge_mask, update_coords_mask=None, angle_mask=None, mol_dim=None):
         row, col = edge_index
         
-        a_row = a[row].view(-1, 7, 2) 
-        a_col = a[col].view(-1, 7, 2) 
-        sin_diff = a_row[..., 0] * a_col[..., 1] - a_row[..., 1] * a_col[..., 0]
-        cos_diff = a_row[..., 1] * a_col[..., 1] + a_row[..., 0] * a_col[..., 0]
-        angle_diff = torch.stack([sin_diff, cos_diff], dim=-1).view(-1,self.angle_dim) 
+        angle_diff = self._angle_difference(a, row, col)
 
         input_tensor = torch.cat([h[row], h[col], edge_attr, angle_diff], dim=1)
 
@@ -342,15 +304,10 @@ class EquivariantUpdate(nn.Module):
 
         row, col = edge_index
         
-        rot_diff = torch.bmm(rot[row].transpose(-2, -1), rot[col])
-        rot_diff = rotmat_to_rotvec(rot_diff)
-        dist_sq = torch.sum(rot_diff**2, dim=-1, keepdim=True)
+        rot_mat = self._rotation_matrix(rot)
+        _, dist_sq = self._relative_rotation(rot_mat, row, col)
 
-        a_row = a[row].view(-1, 7, 2) 
-        a_col = a[col].view(-1, 7, 2) 
-        sin_diff = a_row[..., 0] * a_col[..., 1] - a_row[..., 1] * a_col[..., 0]
-        cos_diff = a_row[..., 1] * a_col[..., 1] + a_row[..., 0] * a_col[..., 0]
-        angle_diff = torch.stack([sin_diff, cos_diff], dim=-1).view(-1,self.angle_dim) 
+        angle_diff = self._angle_difference(a, row, col)
 
         edge_inputs = torch.cat([
             h[row], h[col], edge_attr,
@@ -377,7 +334,6 @@ class EquivariantUpdate(nn.Module):
 
         angles_orig = angles
         rot_orig = rot
-        coord_diff_orig = coord_diff
 
         m = self.message(h, x, rot, angles, edge_index, coord_diff, coord_cross,
                               edge_attr, edge_mask,
@@ -393,9 +349,13 @@ class EquivariantUpdate(nn.Module):
                             edge_attr, edge_mask, update_coords_mask=update_coords_mask,
                             angle_mask=angle_mask, mol_dim=mol_dim)
         if self.ba:
-            ba = self.ba_model(h, angles_orig, edge_index, coord_diff_orig, coord_cross,
+            if self._ba_uses_updated_rotations_and_angles:
+                ba_angles, ba_rot = a, rot
+            else:
+                ba_angles, ba_rot = angles_orig, rot_orig
+            ba = self.ba_model(h, ba_angles, edge_index, coord_diff, coord_cross,
                                 edge_attr, edge_mask, update_coords_mask=update_coords_mask,
-                                angle_mask=angle_mask, mol_dim=mol_dim, mask=mask, rot=rot_orig)
+                                angle_mask=angle_mask, mol_dim=mol_dim, mask=mask, rot=ba_rot)
         else:
             ba = None
 
@@ -407,11 +367,21 @@ class EquivariantUpdate(nn.Module):
         return rot, x, a, ba
 
 
-class EquivariantBlock(nn.Module):
+class EquivariantUpdate(_AllAtomUpdate):
+    pass
+
+
+class _AllAtomBlock(_EquivariantBlock):
+    def _coord2diff(self, x, edge_index, norm_constant):
+        return coord2diff(x, edge_index, norm_constant)
+
+    def _coord2cross(self, x, edge_index, batch_mask, norm_constant):
+        return coord2cross(x, edge_index, batch_mask, norm_constant)
+
     def __init__(self, hidden_nf, edge_feat_nf=2, device='cpu', act_fn=nn.SiLU(), n_layers=2, attention=True,
                  norm_diff=True, tanh=False, coords_range=15, norm_constant=1, sin_embedding=None,
                  normalization_factor=100, aggregation_method='sum', reflection_equiv=True, variational=True, ba=False):
-        super(EquivariantBlock, self).__init__()
+        super().__init__()
         self.hidden_nf = hidden_nf
         self.device = device
         self.n_layers = n_layers
@@ -425,12 +395,10 @@ class EquivariantBlock(nn.Module):
         self.variational = variational
         self.ba = ba
 
-        for i in range(0, n_layers):
-            self.add_module("gcl_%d" % i, GCL(self.hidden_nf, self.hidden_nf, self.hidden_nf, edges_in_d=edge_feat_nf,
-                                              act_fn=act_fn, attention=attention,
-                                              normalization_factor=self.normalization_factor,
-                                              aggregation_method=self.aggregation_method))
-        self.add_module("gcl_equiv", EquivariantUpdate(hidden_nf, edges_in_d=edge_feat_nf, act_fn=nn.SiLU(), tanh=tanh,
+        self._add_gcl_layers(
+            n_layers, edge_feat_nf, act_fn, attention, self.normalization_factor, self.aggregation_method,
+        )
+        self.add_module("gcl_equiv", self._update_cls(hidden_nf, edges_in_d=edge_feat_nf, act_fn=nn.SiLU(), tanh=tanh,
                                                        coords_range=self.coords_range_layer,
                                                        normalization_factor=self.normalization_factor,
                                                        aggregation_method=self.aggregation_method,
@@ -443,18 +411,8 @@ class EquivariantBlock(nn.Module):
                 edge_attr=None, update_coords_mask=None, batch_mask=None, mol_dim=None,
                 angle_mask=None, mask=None):
 
-        distances, coord_diff = coord2diff(x, edge_index, self.norm_constant)
-        if self.reflection_equiv:
-            coord_cross = None
-        else:
-            coord_cross = coord2cross(x, edge_index, batch_mask,
-                                      self.norm_constant)
-        if self.sin_embedding is not None:
-            distances = self.sin_embedding(distances)
-        edge_attr = torch.cat([distances, edge_attr], dim=1)
-        for i in range(0, self.n_layers):
-            h, _ = self._modules["gcl_%d" % i](h, edge_index, edge_attr=edge_attr,
-                                               node_mask=node_mask, edge_mask=edge_mask)
+        edge_attr, coord_diff, coord_cross = self._edge_geometry(x, edge_index, edge_attr, batch_mask)
+        h = self._run_gcl_layers(h, edge_index, edge_attr, node_mask, edge_mask)
         rot, x, a, ba = self._modules["gcl_equiv"](h, rot, x, angles, edge_index, coord_diff, coord_cross, edge_attr,
                                            node_mask, edge_mask, update_coords_mask=update_coords_mask, mol_dim=mol_dim,
                                            angle_mask=angle_mask, mask=mask)
@@ -464,11 +422,24 @@ class EquivariantBlock(nn.Module):
         return h, rot, x, a, ba
 
 
-class EGNN_all_atom(nn.Module):
+class EquivariantBlock(_AllAtomBlock):
+    _gcl_cls = GCL
+    _update_cls = EquivariantUpdate
+
+
+class _AllAtomEGNN(_EGNN):
+    _rotation_dim = 9
+
+    def _coord2diff(self, x, edge_index):
+        return coord2diff(x, edge_index)
+
+    def _prepare_rotation(self, rot):
+        return rot.reshape(-1, 3, 3)
+
     def __init__(self, in_node_nf, in_edge_nf, hidden_nf, device='cpu', act_fn=nn.SiLU(), n_layers=3, attention=False,
                  norm_diff=True, out_node_nf=None, tanh=False, coords_range=15, norm_constant=1, inv_sublayers=2,
                  sin_embedding=False, normalization_factor=100, aggregation_method='sum', reflection_equiv=True, edge_sin_attr=False, all_atom=False, variational=True, ba=False):
-        super(EGNN_all_atom, self).__init__()
+        super().__init__()
         if out_node_nf is None:
             out_node_nf = in_node_nf
         self.hidden_nf = hidden_nf
@@ -484,46 +455,18 @@ class EGNN_all_atom(nn.Module):
         self.variational = variational
         self.ba = ba
 
-        if sin_embedding:
-            self.sin_embedding = SinusoidsEmbeddingNew()
-            edge_feat_nf = self.sin_embedding.dim * 2
-        else:
-            self.sin_embedding = None
-            edge_feat_nf = 2
-        
-        edge_feat_nf = edge_feat_nf + in_edge_nf
-
-        self.embedding = nn.Linear(in_node_nf, self.hidden_nf)
-        self.embedding_out = nn.Linear(self.hidden_nf, out_node_nf)
-        
-        for i in range(0, n_layers):
-            self.add_module("e_block_%d" % i, EquivariantBlock(hidden_nf, edge_feat_nf=edge_feat_nf, device=device,
-                                                               act_fn=act_fn, n_layers=inv_sublayers,
-                                                               attention=attention, norm_diff=norm_diff, tanh=tanh,
-                                                               coords_range=coords_range, norm_constant=norm_constant,
-                                                               sin_embedding=self.sin_embedding,
-                                                               normalization_factor=self.normalization_factor,
-                                                               aggregation_method=self.aggregation_method,
-                                                               reflection_equiv=self.reflection_equiv,
-                                                               variational=self.variational,
-                                                               ba=self.ba))
-        self.to(self.device)
+        self._init_layers(
+            in_node_nf, in_edge_nf, out_node_nf, device, act_fn, n_layers, attention,
+            norm_diff, tanh, coords_range, norm_constant, inv_sublayers, sin_embedding,
+            variational=self.variational, ba=self.ba,
+        )
 
     def forward(self, h, x, edge_index, node_mask=None, edge_mask=None, update_coords_mask=None,
                 batch_mask=None, edge_attr=None, rot=None, angles=None, mol_dim=None, angle_mask=None, mask=None):
         
-        rot = rot.reshape(-1, 3, 3)
+        rot = self._prepare_rotation(rot)
 
-        # Edit Emiel: Remove velocity as input
-        edge_feat, _ = coord2diff(x, edge_index)
-
-        if self.sin_embedding is not None:
-            edge_feat = self.sin_embedding(edge_feat)
-            
-        if edge_attr is not None:
-            edge_feat = torch.cat([edge_feat, edge_attr], dim=1)
-
-        h = self.embedding(h)
+        h, edge_feat = self._embed_inputs(h, x, edge_index, edge_attr)
 
         for i in range(0, self.n_layers):
             h, rot, x, a, ba = self._modules["e_block_%d" % i](
@@ -531,87 +474,34 @@ class EGNN_all_atom(nn.Module):
                 edge_attr=edge_feat, update_coords_mask=update_coords_mask,
                 batch_mask=batch_mask, mol_dim=mol_dim, angle_mask=angle_mask, mask=mask)
 
-        # TODO: For adding confidence heads
-        h_last_layer = h
+        h_out = self._embed_output(h, node_mask)
 
-        # Important, the bias of the last linear might be non-zero
-        h_out = self.embedding_out(h)
+        rot = rot.view(-1, self._rotation_dim)
 
-        if node_mask is not None:
-            h_out = h_out * node_mask
-
-        rot = rot.view(-1, 9)
-
-        return h_out, x, h_last_layer, rot, a, ba
+        return h_out, x, h, rot, a, ba
 
 
-class GNN(nn.Module):
+class EGNN_all_atom(_AllAtomEGNN):
+    _block_cls = EquivariantBlock
+    _sin_embedding_cls = SinusoidsEmbeddingNew
+
+
+class GNN(_GNN):
+    _gcl_cls = GCL
+
     def __init__(self, in_node_nf, in_edge_nf, hidden_nf, aggregation_method='sum', device='cpu',
                  act_fn=nn.SiLU(), n_layers=4, attention=False,
                  normalization_factor=1, out_node_nf=None):
-        super(GNN, self).__init__()
-        if out_node_nf is None:
-            out_node_nf = in_node_nf
-        self.hidden_nf = hidden_nf
-        self.device = device
-        self.n_layers = n_layers
-        ### Encoder
-        self.embedding = nn.Linear(in_node_nf, self.hidden_nf)
-        self.embedding_out = nn.Linear(self.hidden_nf, out_node_nf)
-        for i in range(0, n_layers):
-            self.add_module("gcl_%d" % i, GCL(
-                self.hidden_nf, self.hidden_nf, self.hidden_nf,
-                normalization_factor=normalization_factor,
-                aggregation_method=aggregation_method,
-                edges_in_d=in_edge_nf, act_fn=act_fn,
-                attention=attention))
-        self.to(self.device)
-
-    def forward(self, h, edges, edge_attr=None, node_mask=None, edge_mask=None):
-        # Edit Emiel: Remove velocity as input
-        h = self.embedding(h)
-        for i in range(0, self.n_layers):
-            h, _ = self._modules["gcl_%d" % i](h, edges, edge_attr=edge_attr, node_mask=node_mask, edge_mask=edge_mask)
-        h = self.embedding_out(h)
-
-        # Important, the bias of the last linear might be non-zero
-        if node_mask is not None:
-            h = h * node_mask
-        return h
-
-
-class SinusoidsEmbeddingNew(nn.Module):
-    def __init__(self, max_res=15., min_res=15. / 2000., div_factor=4):
-        super().__init__()
-        self.n_frequencies = int(math.log(max_res / min_res, div_factor)) + 1
-        self.frequencies = 2 * math.pi * div_factor ** torch.arange(self.n_frequencies)/max_res
-        self.dim = len(self.frequencies) * 2
-
-    def forward(self, x):
-        x = torch.sqrt(x + 1e-5)
-        emb = x * self.frequencies[None, :].to(x.device)
-        emb = torch.cat((emb.sin(), emb.cos()), dim=-1)
-        return emb.detach()
+        super().__init__(in_node_nf, in_edge_nf, hidden_nf, aggregation_method, device,
+                         act_fn, n_layers, attention, normalization_factor, out_node_nf)
 
 
 def coord2diff(x, edge_index, norm_constant=1):
-    row, col = edge_index
-    coord_diff = x[row] - x[col]
-    radial = torch.sum((coord_diff) ** 2, 1).unsqueeze(1)
-    norm = torch.sqrt(radial + 1e-5)
-    coord_diff = coord_diff/(norm + norm_constant)
-    return radial, coord_diff
+    return _coord2diff(x, edge_index, norm_constant, eps=1e-5)
 
 
 def coord2cross(x, edge_index, batch_mask, norm_constant=1):
-
-    mean = unsorted_segment_sum(x, batch_mask,
-                                num_segments=batch_mask.max() + 1,
-                                normalization_factor=None,
-                                aggregation_method='mean')
-    row, col = edge_index
-    cross = torch.cross(x[row]-mean[batch_mask[row]],
-                        x[col]-mean[batch_mask[col]], dim=1)
+    cross = _centered_cross(x, edge_index, batch_mask, unsorted_segment_sum)
     norm = torch.sqrt(torch.sum(cross**2, dim=1, keepdim=True) + 1e-5)
     cross = cross / (norm + norm_constant)
     if torch.any(norm < 1e-6):
@@ -630,13 +520,4 @@ def unsorted_segment_sum(data, segment_ids, num_segments, normalization_factor, 
         segment_ids = segment_ids.unsqueeze(-1).expand(-1, data.size(1))
     else:
         segment_ids = segment_ids.unsqueeze(-1).unsqueeze(-1).expand(-1, data.size(1), data.size(2))
-    result.scatter_add_(0, segment_ids, data)
-    if aggregation_method == 'sum':
-        result = result / normalization_factor
-
-    if aggregation_method == 'mean':
-        norm = data.new_zeros(result.shape)
-        norm.scatter_add_(0, segment_ids, data.new_ones(data.shape))
-        norm[norm == 0] = 1
-        result = result / norm
-    return result
+    return _reduce_segments(data, segment_ids, result, normalization_factor, aggregation_method)
