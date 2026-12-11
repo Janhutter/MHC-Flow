@@ -194,21 +194,7 @@ class _AllAtomUpdate(_CoordinateUpdate):
         angle_diff = torch.stack([sin_diff, cos_diff], dim=-1).view(-1, self.angle_dim)
         return angle_diff
 
-    def message(self, h, x, rot, a, edge_index, coord_diff, coord_cross,
-                              edge_attr, edge_mask, update_coords_mask, mol_dim):
-
-        row, col = edge_index
-
-        rot_mat = self._rotation_matrix(rot)
-        _, dist_sq = self._relative_rotation(rot_mat, row, col)
-
-        angle_diff = self._angle_difference(a, row, col)
-
-        m = torch.cat([h[row], h[col], edge_attr, dist_sq, angle_diff], dim=1)
-
-        return m
-
-    def coord_model(self, h, x, m, edge_index, coord_diff, coord_cross,
+    def coord_model(self, h, x, edge_index, coord_diff, coord_cross,
                     edge_attr, edge_mask, update_coords_mask=None, mol_dim=None):
         agg = self._coord_aggregation(
             h, edge_index, coord_diff, coord_cross, edge_attr, edge_mask,
@@ -221,7 +207,7 @@ class _AllAtomUpdate(_CoordinateUpdate):
 
         return x
     
-    def rot_model(self, h, rot, m, edge_index, coord_diff, coord_cross,
+    def rot_model(self, h, rot, edge_index, coord_diff, coord_cross,
                     edge_attr, edge_mask, update_coords_mask=None,
                     mol_dim=None):
 
@@ -260,7 +246,7 @@ class _AllAtomUpdate(_CoordinateUpdate):
 
         return self._rotation_output(rot_mat)
     
-    def angle_model(self, h, a, m, edge_index, coord_diff, coord_cross,
+    def angle_model(self, h, a, edge_index, coord_diff, coord_cross,
                     edge_attr, edge_mask, update_coords_mask=None, angle_mask=None, mol_dim=None):
         row, col = edge_index
         
@@ -309,9 +295,11 @@ class _AllAtomUpdate(_CoordinateUpdate):
 
         angle_diff = self._angle_difference(a, row, col)
 
+        # Map each edge direction from global coordinates into the receiving residue's frame.
+        local_coord_diff = torch.bmm(rot_mat[row].transpose(-2, -1), coord_diff.unsqueeze(-1)).squeeze(-1)
         edge_inputs = torch.cat([
             h[row], h[col], edge_attr,
-            coord_diff, dist_sq, angle_diff
+            local_coord_diff, dist_sq, angle_diff
         ], dim=1)
         edge_features = self.ba1_mlp(edge_inputs)
 
@@ -335,17 +323,13 @@ class _AllAtomUpdate(_CoordinateUpdate):
         angles_orig = angles
         rot_orig = rot
 
-        m = self.message(h, x, rot, angles, edge_index, coord_diff, coord_cross,
+        x = self.coord_model(h, x, edge_index, coord_diff, coord_cross,
                               edge_attr, edge_mask,
                               update_coords_mask=update_coords_mask, mol_dim=mol_dim)
-
-        x = self.coord_model(h, x, m, edge_index, coord_diff, coord_cross,
-                              edge_attr, edge_mask,
-                              update_coords_mask=update_coords_mask, mol_dim=mol_dim)
-        rot = self.rot_model(h, rot, m, edge_index, coord_diff, coord_cross,
+        rot = self.rot_model(h, rot, edge_index, coord_diff, coord_cross,
                             edge_attr, edge_mask, update_coords_mask=update_coords_mask,
                             mol_dim=mol_dim)
-        a = self.angle_model(h, angles, m, edge_index, coord_diff, coord_cross,
+        a = self.angle_model(h, angles, edge_index, coord_diff, coord_cross,
                             edge_attr, edge_mask, update_coords_mask=update_coords_mask,
                             angle_mask=angle_mask, mol_dim=mol_dim)
         if self.ba:
@@ -458,7 +442,24 @@ class _AllAtomEGNN(_EGNN):
         self._init_layers(
             in_node_nf, in_edge_nf, out_node_nf, device, act_fn, n_layers, attention,
             norm_diff, tanh, coords_range, norm_constant, inv_sublayers, sin_embedding,
-            variational=self.variational, ba=self.ba,
+            variational=self.variational, final_block_kwargs={"ba": self.ba},
+        )
+
+    def legacy_affinity_prefixes(self, prefix):
+        if not self.ba:
+            return ()
+        return tuple(f"{prefix}e_block_{i}.gcl_equiv.ba{head}_mlp."
+                     for i in range(self.n_layers - 1) for head in (1, 2))
+
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict,
+                              missing_keys, unexpected_keys, error_msgs):
+        legacy_prefixes = self.legacy_affinity_prefixes(prefix)
+        if legacy_prefixes:
+            for name in tuple(state_dict):
+                if name.startswith(legacy_prefixes):
+                    del state_dict[name]
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs,
         )
 
     def forward(self, h, x, edge_index, node_mask=None, edge_mask=None, update_coords_mask=None,
@@ -469,7 +470,7 @@ class _AllAtomEGNN(_EGNN):
         h, edge_feat = self._embed_inputs(h, x, edge_index, edge_attr)
 
         for i in range(0, self.n_layers):
-            h, rot, x, a, ba = self._modules["e_block_%d" % i](
+            h, rot, x, angles, ba = self._modules["e_block_%d" % i](
                 h, rot, x, angles, edge_index, node_mask=node_mask, edge_mask=edge_mask,
                 edge_attr=edge_feat, update_coords_mask=update_coords_mask,
                 batch_mask=batch_mask, mol_dim=mol_dim, angle_mask=angle_mask, mask=mask)
@@ -478,7 +479,7 @@ class _AllAtomEGNN(_EGNN):
 
         rot = rot.view(-1, self._rotation_dim)
 
-        return h_out, x, h, rot, a, ba
+        return h_out, x, h, rot, angles, ba
 
 
 class EGNN_all_atom(_AllAtomEGNN):

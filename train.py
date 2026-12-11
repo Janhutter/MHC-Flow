@@ -9,6 +9,22 @@ import sys
 import torch
 import pytorch_lightning as pl
 
+
+class WandbCheckpointDirectory(pl.Callback):
+    def setup(self, trainer, pl_module, stage):
+        checkpoint_dir = None
+        if trainer.is_global_zero:
+            run = trainer.logger.experiment
+            run_name = (run.name or 'run').replace('/', '%2F')
+            if run_name in {'.', '..'}:
+                run_name = run_name.replace('.', '%2E')
+            checkpoint_dir = str(Path('checkpoints', run.id, run_name).resolve())
+
+        checkpoint_dir = trainer.strategy.broadcast(checkpoint_dir)
+        for callback in trainer.checkpoint_callbacks:
+            callback.dirpath = checkpoint_dir
+
+
 if __name__ == "__main__":
     
     # Setup working directory and importing
@@ -93,6 +109,8 @@ if __name__ == "__main__":
         save_on_train_epoch_end=True,
     )
     callbacks = [checkpoint_callback, periodic_checkpoint_callback]
+    if args.wandb_log:
+        callbacks.insert(0, WandbCheckpointDirectory())
 
     # lr_monitor = pl.callbacks.LearningRateMonitor(logging_interval='epoch')
 

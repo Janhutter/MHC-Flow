@@ -10,6 +10,7 @@ from model.egnn_all_atom import EGNN_all_atom
 from model.egnn_all_atom_quat import EGNN_all_atom as EGNN_all_atom_quat
 from model.positional_encoding import sin_pE
 from model.confidence_score import Confidence_Score
+from model.swiftmhc import SwiftMHC
 
 """
 This file sets up the neural network for the generative framework.
@@ -60,6 +61,12 @@ class NN_Model(nn.Module):
         self.rot_dim = 4 if use_quat else 9
         self.angle_dim = 14
         self.act_fn = nn.SiLU()
+
+        if architecture == 'swiftmhc':
+            if not (all_atom and features_fixed and variational and network_params.conditioned_on_time):
+                raise ValueError("swiftmhc requires all_atom, features_fixed, variational, and conditioned_on_time")
+            self.swiftmhc = SwiftMHC(num_atoms, num_residues, network_params, use_quat, ba, confidence_score)
+            return
 
         self.joint_dim = network_params.joint_dim
         self.hidden_dim = network_params.hidden_dim
@@ -153,7 +160,8 @@ class NN_Model(nn.Module):
             raise Exception(f"Wrong architecture {architecture}")
 
 
-    def forward(self, z_t_mol, z_t_pro, t, molecule_idx, protein_pocket_idx, molecule_pos=None, angle_mask=None, mask=None):
+    def forward(self, z_t_mol, z_t_pro, t, molecule_idx, protein_pocket_idx, molecule_pos=None, angle_mask=None,
+                mask=None, pocket_context=None):
 
         '''
         Takes in noised sample and outputs predicted added noise
@@ -168,6 +176,9 @@ class NN_Model(nn.Module):
         return epsilon_hat_mol: size = [batch_node_dim_mol, x + num_atoms], 
                 epsilon_hat_pro: size = [batch_node_dim_pro, x + num_residues]
         '''
+        if self.architecture == 'swiftmhc':
+            return self.swiftmhc(z_t_mol, z_t_pro, t, molecule_idx, angle_mask, mask, pocket_context)
+
         if self.all_atom:
             if z_t_mol.dim() == 3:
                 mol_dim = z_t_mol.shape[0] * z_t_mol.shape[1]

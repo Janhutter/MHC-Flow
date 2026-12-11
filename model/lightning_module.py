@@ -80,6 +80,8 @@ class Structure_Prediction_Model(pl.LightningModule):
         # choose the generative framework
         frameworks = {'conditional_diffusion': Conditional_Diffusion_Model, 'flow_matching': Flow_Matching_Model, 'flow_matching_all_atom': Flow_Matching_Model_all_atom_quat if use_quat else Flow_Matching_Model_all_atom, 'flow_matching_all_atom_var': Flow_Matching_Model_all_atom_var}
         assert generative_model in frameworks
+        if architecture == 'swiftmhc' and generative_model != 'flow_matching_all_atom':
+            raise ValueError("swiftmhc requires generative_model: flow_matching_all_atom")
 
         # choose the neural net architecture
         self.neural_net = NN_Model(
@@ -143,11 +145,12 @@ class Structure_Prediction_Model(pl.LightningModule):
                     self.test_dataset = PDB_Dataset(self.data_dir, 'test', fold=str(self.fold), all_atom=self.all_atom)
 
             if self.all_atom:
+                ipa_inputs = self.neural_net.architecture == 'swiftmhc'
                 if stage == 'fit':
-                    self.train_dataset = PDB_Dataset_swift(self.data_dir, 'train', fold=str(self.fold))
-                    self.val_dataset = PDB_Dataset_swift(self.data_dir, 'valid', fold=str(self.fold))
+                    self.train_dataset = PDB_Dataset_swift(self.data_dir, 'train', fold=str(self.fold), ipa_inputs=ipa_inputs)
+                    self.val_dataset = PDB_Dataset_swift(self.data_dir, 'valid', fold=str(self.fold), ipa_inputs=ipa_inputs)
                 elif stage == 'test':
-                    self.test_dataset = PDB_Dataset_swift(self.data_dir, 'BA', fold=str(self.fold))
+                    self.test_dataset = PDB_Dataset_swift(self.data_dir, 'BA', fold=str(self.fold), ipa_inputs=ipa_inputs)
 
         elif self.dataset == 'pmhc_100K_xray':
 
@@ -211,6 +214,9 @@ class Structure_Prediction_Model(pl.LightningModule):
             'cross_residues_mask': data['protein_cross_residues_mask'].to(self.device, INT_TYPE) if 'protein_cross_residues_mask' in data else None,
             "residue_index": data["protein_residue_index"].to(self.device, INT_TYPE) if "protein_residue_index" in data else None,
         }
+        for key in ('self_residues_mask', 'proximities'):
+            if f'protein_{key}' in data:
+                protein_pocket[key] = data[f'protein_{key}'].to(self.device)
                 
         return (molecule, protein_pocket)
         
@@ -252,6 +258,33 @@ class Structure_Prediction_Model(pl.LightningModule):
             val_key = key + '_val'
             self.log(val_key, value)
     
+    def on_load_checkpoint(self, checkpoint):
+        if self.neural_net.architecture != 'egnn' or not self.all_atom:
+            return
+
+        legacy_prefixes = self.neural_net.egnn.legacy_affinity_prefixes('neural_net.egnn.')
+        if not legacy_prefixes:
+            return
+
+        current_params = {name for name, _ in self.named_parameters()}
+        # AdamW saves positional IDs in the same order as self.parameters().
+        old_params = [name for name in checkpoint['state_dict']
+                      if name in current_params or name.startswith(legacy_prefixes)]
+        if len(old_params) <= len(current_params):
+            return
+
+        for optimizer in checkpoint.get('optimizer_states', []):
+            groups = optimizer['param_groups']
+            if len(groups) != 1 or len(groups[0]['params']) != len(old_params):
+                continue
+            kept = []
+            for name, param_id in zip(old_params, groups[0]['params']):
+                if name in current_params:
+                    kept.append(param_id)
+                else:
+                    optimizer['state'].pop(param_id, None)
+            groups[0]['params'] = kept
+
     def configure_optimizers(self):
         optimizer = torch.optim.AdamW(self.parameters(), lr=self.lr, amsgrad=True, weight_decay=1e-4)
 

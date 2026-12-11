@@ -664,15 +664,18 @@ class PDB_Dataset_swift(Dataset):
         "10": {"test": [9], "valid": [7]},
     }
 
-    def __init__(self, datadir="/scratch-shared/roos/preprocessed/", split='train', fold="1", path=None):
+    def __init__(self, datadir="/scratch-shared/roos/preprocessed/", split='train', fold="1", path=None,
+                 ipa_inputs=False):
         """
         Args:
             datadir (str): Path to the directory where HDF5 files are located.
             split (str): Dataset split, one of 'train', 'valid', 'test', or 'BA'.
             fold (str): Fold number (1-indexed, matching CA-only fold_1 through fold_10).
             path (str): Specific file name for test clusters.
+            ipa_inputs (bool): Load receptor attention masks and precomputed proximities.
         """
         self.datadir = datadir
+        self.ipa_inputs = ipa_inputs
         
         # Preprocessed files are 0-indexed (train_fold0..9, BA_cluster0..9)
         # while fold numbers in config are 1-indexed (fold 1..10, matching CA fold_1..fold_10)
@@ -822,6 +825,13 @@ class PDB_Dataset_swift(Dataset):
             
             data['peptide_cross_residues_mask'] = torch.tensor([True] * peptide_len, dtype=torch.bool)
             data['protein_cross_residues_mask'] = torch.tensor(np.array(pro_group.get("cross_residues_mask", np.ones(protein_len, dtype=bool))))
+            if self.ipa_inputs:
+                data['protein_self_residues_mask'] = torch.as_tensor(
+                    np.array(pro_group.get('self_residues_mask', np.ones(protein_len, dtype=bool))),
+                    dtype=torch.bool,
+                )
+                if 'proximities' in pro_group:
+                    data['protein_proximities'] = torch.as_tensor(pro_group['proximities'][:], dtype=torch.float32)
             
             if 'affinity' in group:
                 data['affinity'] = torch.tensor(np.array(group['affinity']), dtype=torch.float32)
@@ -852,6 +862,8 @@ class PDB_Dataset_swift(Dataset):
             elif key in ['num_peptide_residues', 'num_protein_pocket_residues', 'affinity', 'ba_mask']:
                 if key in batch[0]:
                     data_batch[key] = torch.tensor([x[key] for x in batch])
+            elif key == 'protein_proximities' and any(key not in item for item in batch):
+                continue
             elif 'idx' in key:
                 data_batch[key] = torch.cat([i * torch.ones(len(x[key]), dtype=torch.long) for i, x in enumerate(batch)], dim=0)
             else:

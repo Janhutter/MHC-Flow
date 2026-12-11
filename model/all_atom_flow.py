@@ -24,11 +24,12 @@ class AllAtomFlow(nn.Module):
         noise = noise - scatter_mean(noise, peptide_idx, dim=0)[peptide_idx]
         return (noise + pocket_center[peptide_idx]).reshape(*molecule["h"].shape[:-1], 3)
 
-    def _predict_in_peptide_frame(self, peptide, pocket, t, peptide_idx, pocket_idx,
+    def _predict_in_peptide_frame(self, peptide, pocket, t, molecule, protein_pocket,
                                   peptide_pos=None, angle_mask=None, mask=None):
+        peptide_idx, pocket_idx = molecule["idx"], protein_pocket["idx"]
         if self.com_handling == "no_COM":
             return self.neural_net(peptide, pocket, t, peptide_idx, pocket_idx,
-                                   peptide_pos, angle_mask, mask)
+                                   peptide_pos, angle_mask, mask, pocket_context=protein_pocket)
 
         translation = slice(self.rot_dim, self.rot_dim + self.x_dim)
         peptide = peptide.flatten(0, -2)
@@ -41,7 +42,7 @@ class AllAtomFlow(nn.Module):
         centered_pocket[:, translation] -= pocket_shift
         pred_peptide, pred_pocket, confidence, affinity = self.neural_net(
             centered_peptide, centered_pocket, t, peptide_idx, pocket_idx,
-            peptide_pos, angle_mask, mask,
+            peptide_pos, angle_mask, mask, pocket_context=protein_pocket,
         )
         # Express the predicted positions in the caller's frame for losses and integration.
         pred_peptide = pred_peptide.clone()
@@ -59,7 +60,7 @@ class AllAtomFlow(nn.Module):
         peptide = torch.cat((peptide_pose[:, :frame_dim], angles.flatten(1), peptide_features), dim=-1)
         t = peptide.new_ones((molecule["size"].numel(), 1, 1))
         return self._predict_in_peptide_frame(
-            peptide, pocket, t, molecule["idx"], protein_pocket["idx"],
+            peptide, pocket, t, molecule, protein_pocket,
             peptide_pos, angle_mask, mask,
         )[3]
 

@@ -258,7 +258,7 @@ class SinusoidsEmbeddingNew(_SinusoidsEmbeddingNew):
 class _EGNN(nn.Module):
     def _init_layers(self, in_node_nf, in_edge_nf, out_node_nf, device, act_fn, n_layers, attention,
                      norm_diff, tanh, coords_range, norm_constant, inv_sublayers, sin_embedding,
-                     **block_kwargs):
+                     final_block_kwargs=None, **block_kwargs):
         if sin_embedding:
             self.sin_embedding = self._sin_embedding_cls()
             edge_feat_nf = self.sin_embedding.dim * 2
@@ -272,12 +272,15 @@ class _EGNN(nn.Module):
         self.embedding_out = nn.Linear(self.hidden_nf, out_node_nf)
         
         for i in range(0, n_layers):
+            kwargs = block_kwargs
+            if final_block_kwargs is not None and i == n_layers - 1:
+                kwargs = {**block_kwargs, **final_block_kwargs}
             self.add_module("e_block_%d" % i, self._block_cls(
                 self.hidden_nf, edge_feat_nf=edge_feat_nf, device=device, act_fn=act_fn,
                 n_layers=inv_sublayers, attention=attention, norm_diff=norm_diff, tanh=tanh,
                 coords_range=coords_range, norm_constant=norm_constant, sin_embedding=self.sin_embedding,
                 normalization_factor=self.normalization_factor, aggregation_method=self.aggregation_method,
-                reflection_equiv=self.reflection_equiv, **block_kwargs,
+                reflection_equiv=self.reflection_equiv, **kwargs,
             ))
         self.to(self.device)
 

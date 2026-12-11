@@ -430,14 +430,14 @@ class Flow_Matching_Model_all_atom(AllAtomFlow):
 
         z_t_mol_cat = torch.cat((z_t_mol['rot'], z_t_mol['trans'], z_t_mol['angles'], z_t_mol['h']), dim=-1)
         v_hat_mol, v_hat_pro, c_s, _ = self._predict_in_peptide_frame(
-            z_t_mol_cat, z_t_pro, t, molecule['idx'], protein_pocket['idx'],
+            z_t_mol_cat, z_t_pro, t, molecule, protein_pocket,
             molecule_pos, molecule['torsion_angles_mask'], mask,
         )
         ba_hat = None
         if self.ba:
             pose = v_hat_mol[:, :self.rot_dim + self.x_dim + self.angle_dim]
             ba_hat = self._score_affinity(
-                pose, z_t_pro, z_t_mol['h'].flatten(0, 1),
+                pose.detach(), z_t_pro, z_t_mol['h'].flatten(0, 1),
                 molecule, protein_pocket, molecule_pos, mask,
             )
 
@@ -645,6 +645,10 @@ class Flow_Matching_Model_all_atom(AllAtomFlow):
             all_frames_to_global,
             peptide_aatype,
         )
+
+        if getattr(self.neural_net, 'architecture', None) == 'swiftmhc':
+            # The angle head predicts the dataset's seven torsions, including pre-omega.
+            return pred_xyz, angles, all_frames_to_global.to_tensor_4x4()
 
         peptide_mask = molecule['cross_residues_mask'].view(pred_xyz.shape[0], -1, *molecule['cross_residues_mask'].shape[1:])
         post_omegas_from_xyz = self._calculate_omegas_from_positions(pred_xyz, peptide_mask)
@@ -1062,7 +1066,9 @@ class Flow_Matching_Model_all_atom(AllAtomFlow):
         mask = molecule['cross_residues_mask'].reshape(molecule['h'].shape[0], molecule['h'].shape[1])
 
         # use neural network to predict noise for t = 0
-        v_hat_0_mol, v_hat_0_pro, _, _ = self._predict_in_peptide_frame(z_0_mol, z_0_pro, t_0, molecule['idx'], protein_pocket['idx'], molecule_pos, molecule['torsion_angles_mask'], mask)
+        v_hat_0_mol, v_hat_0_pro, _, _ = self._predict_in_peptide_frame(
+            z_0_mol, z_0_pro, t_0, molecule, protein_pocket, molecule_pos, molecule['torsion_angles_mask'], mask,
+        )
         v_hat_0_mol = v_hat_0_mol.reshape(-1, v_hat_0_mol.shape[-1])
         v_hat_0_mol_quat = F.normalize(v_hat_0_mol[:, :self.rot_dim], dim=-1, eps=1e-6)  # [B*N, 4]
         v_hat_0_mol_trans = v_hat_0_mol[:, self.rot_dim:self.rot_dim+self.x_dim]
@@ -1502,6 +1508,7 @@ class Flow_Matching_Model_all_atom(AllAtomFlow):
         current_xh_mol = current_xh_mol.reshape(-1, current_xh_mol.shape[-1])
         xh_pro = xh_pro.reshape(-1, xh_pro.shape[-1])
 
+        peptide_mask = molecule['cross_residues_mask'].reshape(molecule['h'].shape[:2])
         if self.solver == "loop":
 
             steps = self.T // self.sampling_stepsize
@@ -1519,8 +1526,8 @@ class Flow_Matching_Model_all_atom(AllAtomFlow):
 
                 # Predict velocity v_hat
                 v_hat_mol, _, c_s, _ = self._predict_in_peptide_frame(
-                    current_xh_mol, xh_pro, t_array, 
-                    molecule['idx'], protein_pocket['idx'], molecule_pos, molecule['torsion_angles_mask']
+                    current_xh_mol, xh_pro, t_array, molecule, protein_pocket,
+                    molecule_pos, molecule['torsion_angles_mask'], peptide_mask,
                 )
 
                 # Euler Step: x_{t+dt} = x_t + v(x_t, t) * dt
@@ -1643,8 +1650,6 @@ class Flow_Matching_Model_all_atom(AllAtomFlow):
         h_pro_final = protein_pocket['h'].reshape(-1, 1, self.num_residues)
         xh_pro_final = torch.cat((x_pro_final, h_pro_final.expand(-1, x_pro_final.shape[1], -1)), dim=-1)
 
-        mask = molecule['cross_residues_mask'].reshape(molecule['h'].shape[:2])
-
         # Time the BA prediction separately
         if device.type == 'cuda':
             torch.cuda.synchronize()
@@ -1653,13 +1658,13 @@ class Flow_Matching_Model_all_atom(AllAtomFlow):
         if self.ba:
             peptide_features = z_h_mol.flatten(0, 1)
             ba_hat = self._score_affinity(
-                predicted_pose, xh_pro, peptide_features, molecule, protein_pocket, molecule_pos, mask,
+                predicted_pose, xh_pro, peptide_features, molecule, protein_pocket, molecule_pos, peptide_mask,
             )
             target_pose = self._target_pose(molecule)
             ba_true_struct = torch.full_like(ba_hat, float('nan'))
             if target_pose is not None:
                 ba_true_struct = self._score_affinity(
-                    target_pose, xh_pro, peptide_features, molecule, protein_pocket, molecule_pos, mask,
+                    target_pose, xh_pro, peptide_features, molecule, protein_pocket, molecule_pos, peptide_mask,
                 )
         else:
             ba_hat = torch.zeros(num_graphs, device=device)
@@ -1803,8 +1808,8 @@ class ODEWrapper(nn.Module):
         super().__init__()
         self.model = model
         self.xh_pro = xh_pro
-        self.molecule_idx = molecule['idx']
-        self.protein_idx = protein_pocket['idx']
+        self.protein_pocket = protein_pocket
+        self.peptide_mask = molecule['cross_residues_mask']
         self.molecule_pos = molecule_pos
         self.num_graphs = molecule['size'].size(0)
         self.last_c_s = None
@@ -1820,8 +1825,8 @@ class ODEWrapper(nn.Module):
         t_vec = torch.full((self.num_graphs, 1, 1), fill_value=t.item(), device=xh_mol.device)
 
         v_hat_mol, _, c_s, _ = self.model._predict_in_peptide_frame(
-            xh_mol, self.xh_pro, t_vec, 
-            self.molecule_idx, self.protein_idx, self.molecule_pos, self.angle_mask
+            xh_mol, self.xh_pro, t_vec, self.molecule, self.protein_pocket,
+            self.molecule_pos, self.angle_mask, self.peptide_mask,
         )
         self.last_c_s = c_s
         
@@ -1847,4 +1852,3 @@ class ODEWrapper(nn.Module):
         v_xh_final[:, :self.rot_dim+self.x_dim+self.angle_dim] = v_x
         
         return v_xh_final
-    

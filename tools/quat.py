@@ -1,50 +1,27 @@
 import torch
 
 
-class _SqrtPositivePart(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, x):
-        ret = torch.sqrt(torch.clamp(x, min=0))
-        ctx.save_for_backward(ret)
-        return ret
-
-    @staticmethod
-    def backward(ctx, grad_output):
-        ret, = ctx.saved_tensors
-        # Derivative of sqrt(x) is 1/(2*sqrt(x))
-        # Use a small epsilon to avoid division by zero
-        grad_input = grad_output / (2 * ret + 1e-12)
-        return grad_input
-
-
 def safe_rot_to_quat(matrix: torch.Tensor) -> torch.Tensor:
-    """
-    Gradient-safe conversion from rotation matrix to quaternion (w, x, y, z).
-    Avoids NaN gradients at the identity matrix caused by eigh.
-    """
-    m00 = matrix[..., 0, 0]
-    m11 = matrix[..., 1, 1]
-    m22 = matrix[..., 2, 2]
-    
-    def _copysign(a, b):
-        signs_differ = (a < 0) != (b < 0)
-        return torch.where(signs_differ, -a, a)
+    """Convert rotation matrices to quaternions (w, x, y, z) with nonnegative w."""
+    m00, m01, m02, m10, m11, m12, m20, m21, m22 = matrix.flatten(-2).unbind(-1)
+    w_sq = 1.0 + m00 + m11 + m22
+    x_sq = 1.0 + m00 - m11 - m22
+    y_sq = 1.0 - m00 + m11 - m22
+    z_sq = 1.0 - m00 - m11 + m22
 
-    q_abs = torch.stack([
-        1.0 + m00 + m11 + m22,
-        1.0 + m00 - m11 - m22,
-        1.0 - m00 + m11 - m22,
-        1.0 - m00 - m11 + m22,
-    ], dim=-1)
-    
-    q_abs = _SqrtPositivePart.apply(q_abs) * 0.5
-    
-    q_w = q_abs[..., 0]
-    q_x = _copysign(q_abs[..., 1], matrix[..., 2, 1] - matrix[..., 1, 2])
-    q_y = _copysign(q_abs[..., 2], matrix[..., 0, 2] - matrix[..., 2, 0])
-    q_z = _copysign(q_abs[..., 3], matrix[..., 1, 0] - matrix[..., 0, 1])
-    
-    return torch.stack([q_w, q_x, q_y, q_z], dim=-1)
+    # These terms are four times the squared components. The largest is at
+    # least one, so only take its square root and recover the other components
+    # from the off-diagonal entries.
+    largest, index = torch.stack((w_sq, x_sq, y_sq, z_sq), dim=-1).max(dim=-1, keepdim=True)
+    numerators = torch.stack((
+        torch.stack((w_sq, m21 - m12, m02 - m20, m10 - m01), dim=-1),
+        torch.stack((m21 - m12, x_sq, m01 + m10, m02 + m20), dim=-1),
+        torch.stack((m02 - m20, m01 + m10, y_sq, m12 + m21), dim=-1),
+        torch.stack((m10 - m01, m02 + m20, m12 + m21, z_sq), dim=-1),
+    ), dim=-2)
+    numerator = numerators.gather(-2, index.unsqueeze(-1).expand(*index.shape, 4)).squeeze(-2)
+    quat = numerator / (2.0 * largest.clamp_min(1.0).sqrt())
+    return torch.where(quat[..., :1] < 0, -quat, quat)
 
 
 def conjugate_quat(q: torch.Tensor) -> torch.Tensor:
