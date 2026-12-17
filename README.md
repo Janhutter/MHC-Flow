@@ -20,12 +20,19 @@ tar -xvf /<repo/name>/data.tar.xz
 
 ### MHC-Diff 100K dataset
 
-Extract the [MHC-Diff 100K release](https://doi.org/10.5281/zenodo.18456927) under
-`data/`, or set `data_dir` in `configs/new_config_100k.yml` to the extracted
-`mhc-diff-100k-v1.0` directory. Keep `samples.tsv.gz`, `split_recipes/paper_split.json`,
-and `structures/` in that directory. Unpack the nested cluster 2 archive in
-`structures/` so that `structures/cluster_2.hdf5` is available. The loader also
-accepts the older `100k_train.hdf5`, `100k_valid.hdf5`, and `100k_test.hdf5` files.
+Place the downloaded [MHC-Diff 100K ZIP](https://doi.org/10.5281/zenodo.18456927)
+in the repository root and run:
+
+```sh
+bash setup_mhc_flow_amd.sh --prepare-100k
+```
+
+The script extracts the release to `data/mhc-diff-100k-v1.0` and unpacks the
+nested cluster 2 ZIP. Use `MHC_100K_ARCHIVE=/path/to/archive.zip` if the download
+is elsewhere. The same step runs during the full AMD setup when the archive
+is present. Both 100K configs read the extracted files directly. The loader
+also accepts the older `100k_train.hdf5`, `100k_valid.hdf5`, and `100k_test.hdf5`
+files.
 
 The released recipe assigns 94,320 structures to training (clusters 1, 2, 5, 8, 9,
 10), 2,415 to validation (cluster 7), and 4,007 to testing (clusters 3, 4, 6).

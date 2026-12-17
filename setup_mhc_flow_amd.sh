@@ -14,8 +14,102 @@ export FORCE_CUDA=1  # PyTorch extension API uses CUDA naming on HIP as well.
 export MPLBACKEND=Agg
 export PYTHONNOUSERSITE=1
 
-[[ $(uname -s) == Linux ]] || { echo 'Native Linux required.' >&2; exit 1; }
+MHC_100K_ARCHIVE=${MHC_100K_ARCHIVE:-mhc-diff-100k-v1.0.zip}
+MHC_100K_DIR=data/mhc-diff-100k-v1.0
+
+prepare_mhc_100k() {
+  "$1" - "$MHC_100K_ARCHIVE" "$MHC_100K_DIR" <<'PY'
+import shutil
+import sys
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory, TemporaryFile
+from zipfile import BadZipFile, ZipFile
+
+archive, destination = map(Path, sys.argv[1:])
+cluster2 = Path("structures/cluster_2.hdf5")
+nested = cluster2.with_suffix(".hdf5.zip")
+required = [
+    Path("samples.tsv.gz"),
+    Path("split_recipes/paper_split.json"),
+    *(Path(f"structures/cluster_{cluster}.hdf5") for cluster in range(1, 11)),
+]
+
+
+def missing_files(root):
+    return [path for path in required
+            if not (root / path).is_file() or (root / path).stat().st_size == 0]
+
+
+def extract_cluster2(source, target):
+    with ZipFile(source) as inner:
+        members = [member for member in inner.infolist()
+                   if not member.is_dir() and PurePosixPath(member.filename).name == cluster2.name]
+        if len(members) != 1 or members[0].file_size == 0:
+            raise ValueError(f"Expected one nonempty {cluster2.name} in the nested archive")
+        print(f"Extracting {cluster2.name}", flush=True)
+        with inner.open(members[0]) as src, target.open("xb") as dst:
+            shutil.copyfileobj(src, dst, length=16 * 1024**2)
+
+
+def prepare():
+    missing = missing_files(destination)
+    if not missing:
+        print(f"MHC-Diff 100K is already prepared in {destination}")
+        return
+
+    if destination.exists():
+        # Support finishing a release that was unpacked with a ZIP utility.
+        if missing == [cluster2] and (destination / nested).is_file():
+            with TemporaryDirectory(prefix=".cluster-2-", dir=destination / "structures") as tmp:
+                target = Path(tmp) / cluster2.name
+                extract_cluster2(destination / nested, target)
+                target.replace(destination / cluster2)
+        else:
+            paths = ", ".join(map(str, missing))
+            raise ValueError(f"Incomplete dataset at {destination}. Missing or empty files: {paths}. "
+                             "Move that directory aside to extract a fresh copy.")
+    else:
+        if not archive.is_file():
+            raise ValueError(f"Archive not found: {archive}. Supply its path with MHC_100K_ARCHIVE.")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".mhc-100k-", dir=destination.parent) as tmp, ZipFile(archive) as release:
+            staging = Path(tmp)
+            root = staging / destination.name
+            for entry in release.infolist():
+                path = PurePosixPath(entry.filename)
+                if path.is_absolute() or ".." in path.parts or path.parts[:1] != (destination.name,):
+                    raise ValueError(f"Unexpected path in the release archive: {entry.filename}")
+                if path == PurePosixPath(destination.name, nested):
+                    target = root / cluster2
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with release.open(entry) as src, TemporaryFile(dir=staging) as inner:
+                        shutil.copyfileobj(src, inner, length=16 * 1024**2)
+                        extract_cluster2(inner, target)
+                else:
+                    if path.suffix == ".hdf5":
+                        print(f"Extracting {path.name}", flush=True)
+                    release.extract(entry, staging)
+            if missing := missing_files(root):
+                raise ValueError(f"Release archive is missing required dataset files: {missing}")
+            root.rename(destination)
+    print(f"MHC-Diff 100K is ready in {destination}")
+
+
+try:
+    prepare()
+except (BadZipFile, OSError, ValueError) as exc:
+    sys.exit(f"MHC-Diff 100K preparation failed: {exc}")
+PY
+}
+
 [[ -f train.py && -f configs/flow_config.yml ]] || { echo 'Run from the MHC-Flow repository root.' >&2; exit 1; }
+if [[ ${1:-} == --prepare-100k && $# == 1 ]]; then
+  prepare_mhc_100k python3
+  exit
+fi
+[[ $# == 0 ]] || { echo 'Usage: bash setup_mhc_flow_amd.sh [--prepare-100k]' >&2; exit 1; }
+
+[[ $(uname -s) == Linux ]] || { echo 'Native Linux required.' >&2; exit 1; }
 command -v conda >/dev/null || { echo 'Install Miniforge/Conda first.' >&2; exit 1; }
 command -v hipcc >/dev/null || { echo 'Install the ROCm development toolkit (hipcc required).' >&2; exit 1; }
 command -v gcc >/dev/null && command -v g++ >/dev/null || { echo 'Install a C/C++ toolchain first.' >&2; exit 1; }
@@ -139,5 +233,8 @@ from model.lightning_module import Structure_Prediction_Model
 print('PASS: GPU math, scatter forward/backward, OpenFold attention, resources, MHC-Flow imports')
 PY
 python -m pip freeze > "$CONDA_PREFIX/mhc-flow-pip-freeze.txt"
+if [[ -f "$MHC_100K_ARCHIVE" || -d "$MHC_100K_DIR" ]]; then
+  prepare_mhc_100k python
+fi
 printf '\nEnvironment ready. Activate with: conda activate %s\n' "$ENV_NAME"
 echo 'Set local dataset/config paths before starting training. Keep device: cuda.'
