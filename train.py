@@ -1,6 +1,7 @@
 import argparse
 from argparse import Namespace
 from pathlib import Path
+from time import perf_counter
 import yaml
 
 import os
@@ -8,6 +9,39 @@ import sys
 
 import torch
 import pytorch_lightning as pl
+
+
+class TrainingProgressBar(pl.callbacks.TQDMProgressBar):
+    def __init__(self):
+        super().__init__()
+        self.samples = 0
+        self.training_seconds = 0.0
+        self.last_batch_end = 0.0
+
+    def on_train_epoch_start(self, trainer, pl_module):
+        self.samples = 0
+        self.training_seconds = 0.0
+        super().on_train_epoch_start(trainer, pl_module)
+        self.last_batch_end = perf_counter()
+
+    def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
+        if self.is_enabled and batch is not None:
+            now = perf_counter()
+            self.training_seconds += now - self.last_batch_end
+            self.last_batch_end = now
+            self.samples += batch['num_peptide_residues'].numel() * trainer.world_size
+
+        super().on_train_batch_end(trainer, pl_module, outputs, batch, batch_idx)
+
+    def on_validation_end(self, trainer, pl_module):
+        super().on_validation_end(trainer, pl_module)
+        self.last_batch_end = perf_counter()
+
+    def get_metrics(self, trainer, pl_module):
+        metrics = super().get_metrics(trainer, pl_module)
+        if self.training_seconds > 0:
+            metrics['samples/s'] = f'{self.samples / self.training_seconds:.1f}'
+        return metrics
 
 
 class WandbCheckpointDirectory(pl.Callback):
@@ -115,13 +149,17 @@ if __name__ == "__main__":
     # lr_monitor = pl.callbacks.LearningRateMonitor(logging_interval='epoch')
 
     # setup trainer
+    # Lightning writes the bar to stdout and needs a terminal to redraw it.
+    enable_progress_bar = sys.stdout.isatty()
+    if enable_progress_bar:
+        callbacks.append(TrainingProgressBar())
     if args.wandb_log:
         trainer = pl.Trainer(
             max_epochs=args.num_epochs,
             logger=logger,
             # callbacks=[checkpoint_callback, lr_monitor],
             callbacks=callbacks,
-            enable_progress_bar=True,
+            enable_progress_bar=enable_progress_bar,
             accelerator='gpu', devices=args.gpus,
             overfit_batches=args.overfit_batches,
             gradient_clip_val=0.5,
@@ -133,7 +171,7 @@ if __name__ == "__main__":
             # logger=logger,
             # callbacks=[checkpoint_callback, lr_monitor],
             callbacks=callbacks,
-            enable_progress_bar=True,
+            enable_progress_bar=enable_progress_bar,
             accelerator='gpu', devices=args.gpus,
             overfit_batches=args.overfit_batches,
             gradient_clip_val=0.5,

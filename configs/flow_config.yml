@@ -20,7 +20,7 @@ wandb_log: True
 variational: True
 solver: "loop"
 ba: True
-use_quat: False
+use_quat: True
  
 # Task
 task_params:

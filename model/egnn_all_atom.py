@@ -155,6 +155,8 @@ class _AllAtomUpdate(_CoordinateUpdate):
                 torch.nn.ReLU(),
                 torch.nn.Linear(64, 1),
             )
+            self.ba_edge_proj = nn.Linear(64, hidden_nf, bias=False)
+            nn.init.zeros_(self.ba_edge_proj.weight)
 
     def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict,
                               missing_keys, unexpected_keys, error_msgs):
@@ -168,6 +170,10 @@ class _AllAtomUpdate(_CoordinateUpdate):
                     torch.nn.ReLU(),
                     torch.nn.Linear(64, 64),
                 ).to(checkpoint_weight.device)
+            projection_key = prefix + 'ba_edge_proj.weight'
+            if projection_key not in state_dict:
+                # Older heads used the node features directly.
+                state_dict[projection_key] = torch.zeros_like(self.ba_edge_proj.weight)
         super()._load_from_state_dict(
             state_dict, prefix, local_metadata, strict,
             missing_keys, unexpected_keys, error_msgs
@@ -310,8 +316,10 @@ class _AllAtomUpdate(_CoordinateUpdate):
                                    normalization_factor=self.normalization_factor,
                                    aggregation_method=self.aggregation_method)
 
-        combined = torch.cat([h, agg], dim=1) 
-        ba = self.ba2_mlp(combined)  
+        edge_update = self.ba_edge_proj(F.layer_norm(agg, (agg.shape[-1],)))
+        refined = h + edge_update
+        combined = torch.cat([refined, agg], dim=1)
+        ba = self.ba2_mlp(combined)
 
         return ba
 

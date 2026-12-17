@@ -50,24 +50,20 @@ def create_new_pdb_hdf5_100k(
     data_dir: str,
     time_step: int,
     sample_id: int,
-    atom_level: bool = False
+    atom_level: bool = False,
+    source_path: Optional[Path] = None,
 ):
     """
     Saves a new PDB for non-BA entries only.
     Loads the original PDB string via group[()] decoding,
     then overwrites the P-chain CA coords with `peptide`.
     """
-    # 1) Only handle non-BA
-    if graph_name.startswith("BA"):
-        return
-
-    # 2) Read the PDB string from the group
-    hdf5_path = Path(data_dir) / '100k_test.hdf5'
+    hdf5_path = source_path if source_path is not None else Path(data_dir) / '100k_test.hdf5'
     with h5py.File(hdf5_path, 'r') as f5:
-        if graph_name not in f5:
-            raise KeyError(f"{graph_name} not found in {hdf5_path}")
-        group = f5[graph_name]
-        pdb_string = group[()].decode('utf-8')
+        entry = f5[graph_name]
+        if isinstance(entry, h5py.Group):
+            return
+        pdb_string = entry.asstr()[()]
 
     # 3) Prepare in-memory file for parser
     pdb_fh = StringIO(pdb_string)
@@ -83,11 +79,13 @@ def create_new_pdb_hdf5_100k(
         peptide_idx=peptide_idx,
         pdb_reference_path_or_stream=pdb_fh,
         pdb_output_path=str(pdb_output_path),
-        atom_level=atom_level
+        atom_level=atom_level,
+        ca_residues_only=True,
     )
     
 def write_updated_peptide_coords_pdb(
-    peptide, peptide_idx, pdb_reference_path_or_stream, pdb_output_path, atom_level=False
+    peptide, peptide_idx, pdb_reference_path_or_stream, pdb_output_path, atom_level=False,
+    ca_residues_only=False,
 ):
     """
     Function from https://github.com/steusink/DiffSBDD.git
@@ -118,6 +116,8 @@ def write_updated_peptide_coords_pdb(
         peptide_elements = list(peptide_chain.get_atoms())
     else:
         peptide_elements = list(peptide_chain.get_residues())
+        if ca_residues_only:
+            peptide_elements = [residue for residue in peptide_elements if 'CA' in residue]
 
     # Update the peptide coordinates
     for i, element in enumerate(peptide_elements):

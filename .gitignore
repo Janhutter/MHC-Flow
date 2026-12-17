@@ -10,6 +10,7 @@ safe_rot_to_quat.py
 test_quat.py
 
 data.tar.xz
+mhc-diff-100k-v1.0.zip
 preprocessed/
 input-data/
 lightning_logs/

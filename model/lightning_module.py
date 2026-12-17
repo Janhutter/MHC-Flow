@@ -82,6 +82,10 @@ class Structure_Prediction_Model(pl.LightningModule):
         assert generative_model in frameworks
         if architecture == 'swiftmhc' and generative_model != 'flow_matching_all_atom':
             raise ValueError("swiftmhc requires generative_model: flow_matching_all_atom")
+        if dataset == 'pmhc_100K_xray' and (
+            all_atom or ba or generative_model != 'flow_matching' or architecture != 'egnn'
+        ):
+            raise ValueError("pmhc_100K_xray requires C-alpha flow_matching with EGNN and ba: false")
 
         # choose the neural net architecture
         self.neural_net = NN_Model(
@@ -153,12 +157,12 @@ class Structure_Prediction_Model(pl.LightningModule):
                     self.test_dataset = PDB_Dataset_swift(self.data_dir, 'BA', fold=str(self.fold), ipa_inputs=ipa_inputs)
 
         elif self.dataset == 'pmhc_100K_xray':
-
-            if stage == 'fit':
-                self.train_dataset = PDB_Dataset_Mixed(self.data_dir, '100k_train')
-                self.val_dataset = PDB_Dataset_Mixed(self.data_dir, '100k_valid')
-            elif stage == 'test':
-                self.test_dataset = PDB_Dataset_Mixed(self.data_dir, '100k_test')
+            if stage in (None, 'fit'):
+                self.train_dataset = PDB_Dataset_Mixed(self.data_dir, 'train')
+            if stage in (None, 'fit', 'validate'):
+                self.val_dataset = PDB_Dataset_Mixed(self.data_dir, 'valid')
+            if stage in (None, 'test'):
+                self.test_dataset = PDB_Dataset_Mixed(self.data_dir, 'test')
 
     def train_dataloader(self):
         # Need to pick a dataloader (geometric or normal)
@@ -230,6 +234,7 @@ class Structure_Prediction_Model(pl.LightningModule):
             self.last_saved_epoch = self.current_epoch
 
         mol_pro_batch = self.get_molecule_and_protein(data_batch)
+        graph_count = mol_pro_batch[0]['size'].numel()
         # TODO: could add augment_noise and augment_rotation but excluded in DiffDock
         loss, info = self.model(mol_pro_batch, 
                                 current_epoch=self.current_epoch, 
@@ -237,53 +242,66 @@ class Structure_Prediction_Model(pl.LightningModule):
                                 run_id=self.run_name,
                                 data_dir=self.data_dir,
                                 save_pdb=save_pdb)
-        self.log('train_loss', loss)
+        self.log('train_loss', loss, batch_size=graph_count)
 
         for key, value in info.items():
-            self.log(key, value)
+            self.log(key, value, batch_size=graph_count)
 
         return loss
 
     def validation_step(self, data_batch, *args):
         mol_pro_batch = self.get_molecule_and_protein(data_batch)
+        graph_count = mol_pro_batch[0]['size'].numel()
         loss, info = self.model(mol_pro_batch, 
                                 current_epoch=self.current_epoch, 
                                 max_epochs=self.trainer.max_epochs,
                                 run_id=self.run_name,
                                 data_dir=self.data_dir,
                                 save_pdb=False)
-        self.log('val_loss', loss)
+        self.log('val_loss', loss, batch_size=graph_count)
 
         for key, value in info.items():
             val_key = key + '_val'
-            self.log(val_key, value)
+            self.log(val_key, value, batch_size=graph_count)
+
+        if self.all_atom and 'rmse_pos' in info:
+            self.log(
+                'masked_atom_rmsd_val',
+                info['rmse_pos'],
+                batch_size=graph_count,
+            )
     
     def on_load_checkpoint(self, checkpoint):
         if self.neural_net.architecture != 'egnn' or not self.all_atom:
             return
 
-        legacy_prefixes = self.neural_net.egnn.legacy_affinity_prefixes('neural_net.egnn.')
-        if not legacy_prefixes:
+        egnn = self.neural_net.egnn
+        if not egnn.ba:
             return
 
-        current_params = {name for name, _ in self.named_parameters()}
+        legacy_prefixes = egnn.legacy_affinity_prefixes('neural_net.egnn.')
+        current_params = dict(self.named_parameters())
         # AdamW saves positional IDs in the same order as self.parameters().
         old_params = [name for name in checkpoint['state_dict']
                       if name in current_params or name.startswith(legacy_prefixes)]
-        if len(old_params) <= len(current_params):
+        new_params = current_params.keys() - set(old_params)
+        if not all(name.endswith('.ba_edge_proj.weight') for name in new_params):
+            return
+        if not new_params and len(old_params) == len(current_params):
             return
 
         for optimizer in checkpoint.get('optimizer_states', []):
             groups = optimizer['param_groups']
             if len(groups) != 1 or len(groups[0]['params']) != len(old_params):
                 continue
-            kept = []
-            for name, param_id in zip(old_params, groups[0]['params']):
-                if name in current_params:
-                    kept.append(param_id)
-                else:
-                    optimizer['state'].pop(param_id, None)
-            groups[0]['params'] = kept
+            ids_by_name = dict(zip(old_params, groups[0]['params']))
+            for name in ids_by_name.keys() - current_params.keys():
+                optimizer['state'].pop(ids_by_name[name], None)
+            next_id = max(groups[0]['params']) + 1
+            for name in sorted(new_params):
+                ids_by_name[name] = next_id
+                next_id += 1
+            groups[0]['params'] = [ids_by_name[name] for name in current_params]
 
     def configure_optimizers(self):
         optimizer = torch.optim.AdamW(self.parameters(), lr=self.lr, amsgrad=True, weight_decay=1e-4)

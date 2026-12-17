@@ -11,11 +11,61 @@ Note: This project is under active development and is not yet production-ready.
 This is a joint project between the labs of Erik Bekkers at the University of Amsterdam and Li Xue at Radboud University Medical Center (Radboudumc).
 
 ## Dataset
-**Downloading dataset**:
+### 8K SwiftMHC dataset
+
 ```
 wget -O /<repo/name>/data.tar.xz https://zenodo.org/records/14968656/files/swiftmhc-supplementary-data-8k-v1.tar.xz?download=1
 tar -xvf /<repo/name>/data.tar.xz
 ```
+
+### MHC-Diff 100K dataset
+
+Extract the [MHC-Diff 100K release](https://doi.org/10.5281/zenodo.18456927) under
+`data/`, or set `data_dir` in `configs/new_config_100k.yml` to the extracted
+`mhc-diff-100k-v1.0` directory. Keep `samples.tsv.gz`, `split_recipes/paper_split.json`,
+and `structures/` in that directory. Unpack the nested cluster 2 archive in
+`structures/` so that `structures/cluster_2.hdf5` is available. The loader also
+accepts the older `100k_train.hdf5`, `100k_valid.hdf5`, and `100k_test.hdf5` files.
+
+The released recipe assigns 94,320 structures to training (clusters 1, 2, 5, 8, 9,
+10), 2,415 to validation (cluster 7), and 4,007 to testing (clusters 3, 4, 6).
+The test set includes 72 experimental structures. This is a G-domain-cluster
+holdout. The upstream sample metadata assigns some of the same allele labels
+to different clusters, including HLA-A*31:01 in both the training and test
+splits. [Upstream sample-to-allele metadata](https://github.com/X-lab-3D/MHC-Diff/blob/main/data_processing/file_allele_gdomain_cluster_20250926_160505.tsv)
+
+The supplied config runs Cα structure prediction with flow matching and EGNN.
+
+```sh
+python train.py --config configs/new_config_100k.yml
+python test.py --config configs/new_config_100k.yml
+```
+
+## Standalone SwiftMHC training
+
+```sh
+python train_swiftmhc.py --config configs/swiftmhc_8k.yml
+python train_swiftmhc.py --config configs/swiftmhc_100k.yml
+```
+
+These configs use the original SwiftMHC predictor, loss functions, and early
+stopping rule. They train in float32 with Adam, a batch size of 16, a learning
+rate of 0.001, and gradient clipping at 0.5. Phase 1 trains with binding affinity,
+FAPE, and torsion losses for up to 1,000 epochs. Phase 2 starts from the best
+validation weights and adds structural violations for up to 100 epochs. Each
+phase has its own early stopping history and saves its best weights. The runner
+evaluates the final selected checkpoint on the test split and saves it as
+`best-predictor.pth`. [SwiftMHC training source](https://github.com/rooshutter/swiftmhc/tree/e2fd18ae3929eca82908cd016ccc89cda0ec42eb)
+
+The 8K config uses SwiftMHC's zero-based folds and the original PANDORA training
+and validation files under `preprocessed/`. Test evaluation uses the held-out
+PANDORA and X-ray cluster. The 100K config uses the released MHC-Diff recipe.
+Its raw X-ray records are converted to SwiftMHC inputs when loaded. These
+records contribute structural targets only, and the original HLA-A*02:01
+cross-attention mask is mapped onto their MHC sequence by alignment.
+
+To evaluate a previously trained checkpoint, add `--test-only` and optionally
+`--checkpoint path/to/model.pth` to the corresponding command.
 
 ## Installation
 

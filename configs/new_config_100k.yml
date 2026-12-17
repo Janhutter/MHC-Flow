@@ -2,7 +2,9 @@
 logdir: "./checkpoints/100k/"
 project: 'Structur_prediction_Experiments'
 run_name: 'pmhc_100k'
-entity: 'neuro-ai-scientist'
+entity: null
+wandb_log: False
+resume: False
 
 # Training
 num_epochs: 1000 # TODO: early stopping?? -> prevent overfitting
@@ -11,7 +13,11 @@ gpus: 1
 
 batch_size: 32
 lr: 5.0e-4
-num_workers: 18
+num_workers: 4
+all_atom: False
+variational: False
+solver: 'euler'
+ba: False
 
 # Task
 task_params:
@@ -19,16 +25,16 @@ task_params:
   confidence_score: False
 
 # Dataset
-data_dir: "/gpfs/home4/dfruhbus/MHC-Diff/data/pmhc_xray_100K/"
+data_dir: "./data/mhc-diff-100k-v1.0"
 dataset: 'pmhc_100K_xray'
 dataset_params:
   num_atoms: 20
   num_residues: 20
   norm_values: [1,1]
 
-generative_model: 'conditional_diffusion'
+generative_model: 'flow_matching'
 generative_model_params:
-  timesteps: 1000
+  timesteps: 50
   position_encoding: True
   position_encoding_dim: 10
   com_handling: 'peptide' # 'protein' 'both' 'peptide' 'no_COM'
@@ -60,7 +66,7 @@ network_params:
   reflection_equivariant: False
 
 # Eval
-checkpoint: './checkpoints/100k/checkpoints/best-model-epoch=epoch=999.ckpt' 
+checkpoint: './checkpoints/100k/checkpoints/last.ckpt'
 num_samples: 10
 sample_batch_size: 10
 sampling_without_noise: False

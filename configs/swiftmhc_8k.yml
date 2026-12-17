@@ -1,0 +1,11 @@
+dataset: pmhc_8K_xray
+data_dir: ./preprocessed
+fold: 0
+output_dir: ./checkpoints/swiftmhc/8k/fold_{fold}
+device: cuda
+batch_size: 16
+num_workers: 5
+lr: 0.001
+phase_epochs: [1000, 100]
+patience: 50
+seed: 42

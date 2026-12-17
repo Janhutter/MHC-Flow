@@ -634,22 +634,14 @@ class Flow_Matching_Model_all_atom_var(nn.Module):
 
         # Velocity
         xh_mol_rot = xh_mol[:,:,:self.rot_dim].reshape(-1, 9)
-        print(f"{xh_mol_rot.shape=}")
         z_x_mol_rot = z_x_mol[:,:,:self.rot_dim].reshape(-1, 9)
-        print(f"{z_x_mol_rot.shape=}")
         # rot_rel = torch.matmul(z_x_mol_rot.reshape(-1, 3, 3).transpose(-2, -1), xh_mol_rot.reshape(-1, 3, 3))
         z_t_mol_rot = z_t_mol["rot"].reshape(-1,9)
-        print(f"{z_t_mol_rot.shape=}")
         rot_rel = torch.matmul(z_t_mol_rot.reshape(-1, 3, 3).transpose(-2, -1), xh_mol_rot.reshape(-1, 3, 3))
-        print(f"{rot_rel.shape=}")
         v_rot_mol = rotmat_to_rotvec(rot_rel).reshape(batch_size, size_mol, -1)
-        print(f"{v_rot_mol.shape=}")
-        print(f"{t.shape=}")
         v_rot_mol_vec = v_rot_mol / (1 - t)
-        print(f"{v_rot_mol_vec.shape=}")
 
         v_mol_rot = vector_to_skew_matrix(v_rot_mol_vec)
-        print(f"{v_mol_rot.shape=}")
         # print(f"{v_rot_mol_mat[0,0,0]=}")
 
         # print(f"{rot_peptide.reshape(-1, 3, 3).shape=}")
@@ -662,11 +654,7 @@ class Flow_Matching_Model_all_atom_var(nn.Module):
         # print(f"{v_rot_mol_mat.shape=}")
         # print(f"{v_rot_mol_mat[0,0,0]=}")
 
-        print(f"{rotquats_t.reshape(batch_size, size_mol, -1).shape=}")
-        print(f"{rotquats_0.shape=}")
         v_mol_quat = calc_quat_wt_qt_q1(rotquats_t.reshape(batch_size, size_mol, -1), rotquats_0)
-        print(f"{v_mol_quat.shape=}")
-        print(f"{t.shape=}")
         v_mol_quat = v_mol_quat / torch.clamp(1 - t, min=1e-5)
 
         a_1 = xh_mol[:,:,self.rot_dim:self.rot_dim+self.angle_dim].view(batch_size, size_mol, 7, 2)
@@ -674,10 +662,7 @@ class Flow_Matching_Model_all_atom_var(nn.Module):
         cross = a_t[..., 0]*a_1[..., 1] - a_t[..., 1]*a_1[..., 0]
         dot = a_t[..., 0]*a_1[..., 0] + a_t[..., 1]*a_1[..., 1]
         tan = torch.atan2(cross, dot)
-        print(f"{tan.shape=}")
-        print(f"{t.shape=}")
         v_mol_angles = tan / (1 - t)
-        print(f"{v_mol_angles.shape=}")
 
         
         v_mol_trans = xh_mol[:,:,self.rot_dim:self.rot_dim+self.x_dim] - z_x_mol[:,:,self.rot_dim:self.rot_dim+self.x_dim]
@@ -752,17 +737,14 @@ class Flow_Matching_Model_all_atom_var(nn.Module):
             z_t_pro, v_pro, v_hat_pro, t, c_s, ba_hat, current_epoch=None, max_epochs=None,
             run_id=None, data_dir=None, save_pdb=False
     ):
-        print(' ')
         batch_size = len(molecule['affinity'])
         size_mol = molecule['size'][0]
 
         ba = molecule['affinity']
         ba_hat = ba_hat.squeeze(-1)
         error_ba = torch.mean((ba - ba_hat) ** 2, dim=-1)
-        print(f"BA RMSE mean: {torch.sqrt(error_ba.mean() + 1e-8)}")
 
         affinity_loss = _regression_loss_function(ba_hat.float(), ba.float())
-        print(f"BA Loss: {affinity_loss.mean()}")
 
         if self.variational:
             T_peptide = Rigid.from_tensor_4x4(molecule['backbone_rigid_tensor']).to_tensor_7()
@@ -855,7 +837,6 @@ class Flow_Matching_Model_all_atom_var(nn.Module):
         error_rot_geodesic = (rot_vec**2).sum(dim=-1)
         error_rot = scatter_mean(error_rot_geodesic, molecule["idx"], dim=0)
         rmse = torch.sqrt(error_rot.mean() + 1e-6)
-        print(f"Rotation RMSE: {rmse:.4f}")
         
         # Calculate position loss
         x_mol = molecule['x']
@@ -873,21 +854,16 @@ class Flow_Matching_Model_all_atom_var(nn.Module):
         error_x = scatter_add(sse_per_res, molecule["idx"], dim=0)
         n_atoms_per_graph = scatter_add(n_atoms_per_res, molecule["idx"], dim=0)
         rmse_pos = torch.sqrt((error_x / n_atoms_per_graph) + 1e-6)
-        print(f"Position RMSE mean: {rmse_pos.mean()}")
 
         # Calculate FAPE loss
         T_peptide = Rigid.from_tensor_4x4(molecule['backbone_rigid_tensor']).to_tensor_7()
         fape_loss = _compute_fape_loss(v_hat_mol_quat, v_hat_mol_trans, T_peptide, molecule, protein_pocket, x_hat_mol, sidechain_frames)
-        print(f"Backbone FAPE: {fape_loss['backbone'].mean()}")
-        print(f"Sidechain FAPE: {fape_loss['sidechain'].mean()}")
-        print(f"Total FAPE: {fape_loss['total'].mean()}")
 
         # Calculate translation loss
         x1_pos = v_mol_trans.reshape(-1, v_mol_trans.shape[-1])
         x1_pos = x1_pos.reshape(-1, x1_pos.shape[-1])
         error_trans = scatter_add(torch.sum(((x1_pos - v_hat_mol_trans))**2, dim=-1), molecule['idx'], dim=0)
         rmse = torch.sqrt((error_trans / molecule['size']) + 1e-8)
-        print(f"Translation RMSE mean: {rmse.mean()}")
 
         # Calculate angle loss
         angles = v_mol_angles
@@ -897,7 +873,6 @@ class Flow_Matching_Model_all_atom_var(nn.Module):
         molecule['alt_torsion_angles_sin_cos'] = molecule['alt_torsion_angles_sin_cos'].reshape(angles.shape[0], angles.shape[1], angles.shape[2], angles.shape[3])
         error_angles = _compute_torsion_angle_loss(v_hat_mol_angles, molecule['torsion_angles_mask'], angles, molecule['alt_torsion_angles_sin_cos'])
         rmse = torch.sqrt((error_angles / molecule['size']) + 1e-8)
-        print(f"Angles RMSE mean: {rmse.mean()}")
 
         # save pdbs for first sample in batch
         # if save_pdb and run_id is not None:
@@ -975,7 +950,6 @@ class Flow_Matching_Model_all_atom_var(nn.Module):
             if x_hat_mol_violation.requires_grad:
                 x_hat_mol_violation.register_hook(lambda grad: torch.clamp(grad, -0.1, 0.1))
             violation_losses = _compute_cross_violation_loss(molecule, protein_pocket, x_hat_mol_violation)
-            print(f"Cross Violation Loss: {violation_losses['total'].mean()}, weight: {violation_weight:.4f}")
         else:
             violation_losses = {'total': torch.tensor(0.0, device=molecule['x'].device)}
 
@@ -1020,17 +994,14 @@ class Flow_Matching_Model_all_atom_var(nn.Module):
             t, ba_hat, current_epoch=None, max_epochs=None,
             run_id=None, data_dir=None, save_pdb=False
     ):
-        print(' ')
         batch_size = len(molecule['affinity'])
         size_mol = molecule['size'][0]
 
         ba = molecule['affinity']
         ba_hat = ba_hat.squeeze(-1)
         error_ba = torch.mean((ba - ba_hat) ** 2, dim=-1)
-        print(f"BA RMSE mean: {torch.sqrt(error_ba.mean())}")
 
         affinity_loss = _regression_loss_function(ba_hat.float(), ba.float())
-        print(f"BA Loss: {affinity_loss.mean()}")
 
         if self.variational:
             T_peptide = Rigid.from_tensor_4x4(molecule['backbone_rigid_tensor']).to_tensor_7()
@@ -1042,7 +1013,6 @@ class Flow_Matching_Model_all_atom_var(nn.Module):
             v_mol_quat = v_mol['quat'] # shape [B*N, 3]
             v_mol_trans = v_mol['trans'] # shape [B*N, 3]
             v_mol_angles = v_mol['angles'] # shape [B*N, 7]
-            print(f"{v_mol_quat.shape=}")
     
         # Calculate peptide positions 
         if self.variational:
@@ -1116,7 +1086,6 @@ class Flow_Matching_Model_all_atom_var(nn.Module):
 
         # Calculate rotation loss
         if self.variational:
-            print(f"{v_hat_mol_quat.shape=}")
             v_hat_mol_quat = v_hat_mol_quat.reshape(batch_size, size_mol, v_hat_mol_quat.shape[-1])
             v_hat_mol_rot_proj = quat_to_rot(v_hat_mol_quat).reshape(-1, 3, 3)
             gt_rot = quat_to_rot(v_mol_quat.reshape(-1, 4)).reshape(-1, 3, 3)
@@ -1125,11 +1094,8 @@ class Flow_Matching_Model_all_atom_var(nn.Module):
             error_rot_geodesic = (rot_vec**2).sum(dim=-1)
             error_rot = scatter_mean(error_rot_geodesic, molecule["idx"], dim=0)
         else:
-            print(f'{v_hat_mol_rot.reshape(-1, 9) .shape=}')
-            print(f'{v_mol_rot.reshape(-1, 9) .shape=}')
             error_rot = scatter_mean(torch.sum((v_hat_mol_rot.reshape(-1, 9) - v_mol_rot.reshape(-1, 9))**2, dim=-1), molecule["idx"], dim=0)
         rmse = torch.sqrt(error_rot.mean() + 1e-6)
-        print(f"Rotation RMSE: {rmse:.4f}")
         
         if self.position_encoding:
             molecule_pos = molecule['pos_in_seq']
@@ -1152,14 +1118,10 @@ class Flow_Matching_Model_all_atom_var(nn.Module):
         error_x = scatter_add(sse_per_res, molecule["idx"], dim=0)
         n_atoms_per_graph = scatter_add(n_atoms_per_res, molecule["idx"], dim=0)
         rmse_pos = torch.sqrt(error_x / n_atoms_per_graph)
-        print(f"Position RMSE mean: {rmse_pos.mean()}")
 
         # Calculate FAPE loss
         T_peptide = Rigid.from_tensor_4x4(molecule['backbone_rigid_tensor']).to_tensor_7()
         fape_loss = _compute_fape_loss(v_hat_mol_quat, v_hat_mol_trans, T_peptide, molecule, protein_pocket, x_hat_mol, sidechain_frames)
-        print(f"Backbone FAPE: {fape_loss['backbone'].mean()}")
-        print(f"Sidechain FAPE: {fape_loss['sidechain'].mean()}")
-        print(f"Total FAPE: {fape_loss['total'].mean()}")
 
         # Calculate translation loss
         x1_pos = v_mol_trans
@@ -1170,7 +1132,6 @@ class Flow_Matching_Model_all_atom_var(nn.Module):
         # error_trans = scatter_add(torch.sum(((x1_pos - v_hat_mol_pos) * trans_scale)**2, dim=-1), molecule['idx'], dim=0) * translation_loss_weight
         error_trans = scatter_add(torch.sum(((x1_pos - v_hat_mol_trans))**2, dim=-1), molecule['idx'], dim=0)
         rmse = torch.sqrt(error_trans / molecule['size'])
-        print(f"Translation RMSE mean: {rmse.mean()}")
 
         # Calculate angles loss
         angles = molecule['torsion_angles_sin_cos']
@@ -1181,7 +1142,6 @@ class Flow_Matching_Model_all_atom_var(nn.Module):
         molecule['alt_torsion_angles_sin_cos'] = molecule['alt_torsion_angles_sin_cos'].reshape(angles.shape[0], angles.shape[1], angles.shape[2], angles.shape[3])
         error_angles = _compute_torsion_angle_loss(v_hat_mol_angles, molecule['torsion_angles_mask'], angles, molecule['alt_torsion_angles_sin_cos'])
         rmse = torch.sqrt(error_angles / molecule['size'])
-        print(f"Angles RMSE mean: {rmse.mean()}")
 
         error_pro = torch.zeros(protein_pocket['size'].size(0), device=molecule['x'].device)
 
@@ -1255,7 +1215,6 @@ class Flow_Matching_Model_all_atom_var(nn.Module):
             if x_hat_mol_violation.requires_grad:
                 x_hat_mol_violation.register_hook(lambda grad: torch.clamp(grad, -0.1, 0.1))
             violation_losses = _compute_cross_violation_loss(molecule, protein_pocket, x_hat_mol_violation)
-            print(f"Cross Violation Loss: {violation_losses['total'].mean()}, weight: {violation_weight:.4f}")
         else:
             violation_losses = {'total': torch.tensor(0.0, device=molecule['x'].device)}
 

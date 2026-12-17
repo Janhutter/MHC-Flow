@@ -1,0 +1,10 @@
+dataset: pmhc_100K_xray
+data_dir: ./data/mhc-diff-100k-v1.0
+output_dir: ./checkpoints/swiftmhc/100k
+device: cuda
+batch_size: 16
+num_workers: 5
+lr: 0.001
+phase_epochs: [1000, 100]
+patience: 50
+seed: 42

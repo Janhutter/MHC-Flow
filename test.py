@@ -41,7 +41,6 @@ if __name__ == "__main__":
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
     from model.lightning_module import Structure_Prediction_Model
-    from dataset_8k_xray import PDB_Dataset, PDB_Dataset_swift
 
     # read in config
     parser = argparse.ArgumentParser()
@@ -100,17 +99,12 @@ if __name__ == "__main__":
     lightning_model.setup('test')
     test_dataset = lightning_model.test_dataset
 
-    ## calculate the test_dataset variance
-    var = []
-    for data in test_dataset:
-        pos = data['peptide_positions'].to(torch.float32)
-        var += [torch.sum((pos - torch.mean(pos, dim=0))**2, dim=0) / len(pos)]
-    dataset_variance = sum(var) / len(var)
-    # print(f"{dataset_variance=}")
+    sample_kwargs = {'fold': lightning_model.fold}
+    if args.dataset == 'pmhc_100K_xray':
+        sample_kwargs['pdb_sources'] = test_dataset.entry_sources
 
-    results = []
     saved_samples = {}
-    saved_samples['graph_name'] = [data['graph_name'] for data in test_dataset]
+    saved_samples['graph_name'] = []
     saved_samples['x_target'] = {}
     saved_samples['x_predicted'] = {}
     saved_samples['h'] = {}
@@ -120,8 +114,9 @@ if __name__ == "__main__":
     saved_samples['rmse_best'] = []
     saved_samples['rmse_ca_mean'] = []
     saved_samples['rmse_ca_best'] = []
-    saved_samples['clashes_mean'] = []
-    saved_samples['clashes_best'] = []
+    if args.all_atom:
+        saved_samples['clashes_mean'] = []
+        saved_samples['clashes_best'] = []
     if args.ba:
         saved_samples['ba_per_peptide'] = []   # list of [num_samples] tensors per peptide
         saved_samples['ba_true_per_peptide'] = []  # list of scalar tensors per peptide
@@ -144,12 +139,10 @@ if __name__ == "__main__":
         start_time = time.time()
 
         # prepare peptide-MHC, grouped by structure so samples are contiguous
-        mol_pro_list = [test_dataset[i+j] for j in range(current_batch_size) for _ in range(num_samples)]
-
-        if args.all_atom:
-            mol_pro_samples = PDB_Dataset_swift.collate_fn(mol_pro_list)
-        else:
-            mol_pro_samples = PDB_Dataset.collate_fn(mol_pro_list)
+        examples = [test_dataset[i+j] for j in range(current_batch_size)]
+        saved_samples['graph_name'].extend(data['graph_name'] for data in examples)
+        mol_pro_list = [data for data in examples for _ in range(num_samples)]
+        mol_pro_samples = test_dataset.collate_fn(mol_pro_list)
 
         # sample new peptide-MHC structures using trained model
         mol_pro_batch = lightning_model.get_molecule_and_protein(mol_pro_samples)
@@ -159,7 +152,10 @@ if __name__ == "__main__":
         print(f'Prior to sampling time {t_before_sampling - start_time}')
 
         save_trajectory = False
-        xh_mol_final, xh_pro_final, _, ba = lightning_model.model.sample_structure(num_samples, molecule, protein_pocket, args.sampling_without_noise, args.data_dir, args.run_name, save_trajectory=save_trajectory, fold=args.dataset_params.fold)
+        xh_mol_final, xh_pro_final, _, ba = lightning_model.model.sample_structure(
+            num_samples, molecule, protein_pocket, args.sampling_without_noise,
+            args.data_dir, args.run_name, save_trajectory=save_trajectory, **sample_kwargs,
+        )
         if args.all_atom:
             x_mol_final = xh_mol_final[:,:3].reshape(-1, molecule['x'].shape[1], 3)
         else:
@@ -200,21 +196,25 @@ if __name__ == "__main__":
         # Calculate the RMSE error
         if args.all_atom:
 
-            error_mol = scatter_add(torch.sum((molecule['x'] - x_mol_final)**2, dim=(-2, -1)), molecule['idx'], dim=0)
-            rmse = torch.sqrt(error_mol / (molecule['size'] * molecule["x"].shape[1]))
+            atom_exists = molecule['atom14_gt_exists'].to(dtype=x_mol_final.dtype)
+            atom_sq_error = torch.sum((molecule['x'] - x_mol_final) ** 2, dim=-1)
+            error_mol = scatter_add(
+                (atom_sq_error * atom_exists).sum(dim=-1), molecule['idx'], dim=0
+            )
+            atom_count = scatter_add(
+                atom_exists.sum(dim=-1), molecule['idx'], dim=0
+            )
+            rmse = torch.sqrt(error_mol / atom_count.clamp_min(1))
 
-            x_ca_pred = x_mol_final[:, 1, :]  
-            x_ca_true = molecule['x'][:, 1, :] 
-            error_ca = scatter_add(torch.sum((x_ca_true - x_ca_pred)**2, dim=-1), molecule['idx'], dim=0)
-            rmse_ca = torch.sqrt(error_ca / molecule['size'])
-
-            if "2GTW" in molecule['graph_name']:
-                idx = molecule['graph_name'].index("2GTW")
-                x_ca_pred = x_ca_pred.view(100, 9, 3)
-                x_ca_true = x_ca_true.view(100, 9, 3)
-                x_ca_pred_2gtw = x_ca_pred[idx:(idx+10)]
-                x_ca_true_2gtw = x_ca_true[idx:(idx+10)]
-                rmse_ca_2gtw = rmse_ca[idx:(idx+10)]
+            ca_exists = atom_exists[:, 1]
+            ca_sq_error = torch.sum(
+                (molecule['x'][:, 1, :] - x_mol_final[:, 1, :]) ** 2, dim=-1
+            )
+            error_ca = scatter_add(
+                ca_sq_error * ca_exists, molecule['idx'], dim=0
+            )
+            ca_count = scatter_add(ca_exists, molecule['idx'], dim=0)
+            rmse_ca = torch.sqrt(error_ca / ca_count.clamp_min(1))
 
         else:
             error_mol = scatter_add(torch.sum((molecule['x'] - x_mol_final)**2, dim=-1), molecule['idx'], dim=0)
@@ -226,25 +226,21 @@ if __name__ == "__main__":
         rmse_ca_sample_mean = [rmse_ca[j*num_samples:(j+1)*num_samples].mean(0) for j in range(current_batch_size)]
         rmse_ca_sample_best = [rmse_ca[j*num_samples:(j+1)*num_samples].min(0)[0] for j in range(current_batch_size)]
 
-        clashes = []
-        size_tuple_pro = tuple(protein_pocket['size'].tolist())
-        pro_pos_split = torch.split(protein_pocket['x'], size_tuple_pro, dim=0)
-        pep_pos_split = torch.split(x_mol_final, size_tuple, dim=0)
-        
-        for k in range(num_samples * current_batch_size):
-            pep_p = pep_pos_split[k]
-            pro_p = pro_pos_split[k]
-            pep_ex = (pep_p.abs().sum(-1) > 1e-6)
-            pro_ex = (pro_p.abs().sum(-1) > 1e-6)
-            clashes.append(count_clashes(pep_p, pro_p, pep_ex, pro_ex))
-        
-        clashes = torch.tensor(clashes, dtype=torch.float32, device=device)
-        clashes_sample_mean = [clashes[j*num_samples:(j+1)*num_samples].mean(0) for j in range(current_batch_size)]
-        
-        clashes_sample_best = []
-        for j in range(current_batch_size):
-            best_idx = rmse[j*num_samples:(j+1)*num_samples].argmin(0)
-            clashes_sample_best.append(clashes[j*num_samples + best_idx])
+        if args.all_atom:
+            size_tuple_pro = tuple(protein_pocket['size'].tolist())
+            pro_pos_split = torch.split(protein_pocket['x'], size_tuple_pro, dim=0)
+            pep_pos_split = torch.split(x_mol_final, size_tuple, dim=0)
+            clashes = []
+            for pep_p, pro_p in zip(pep_pos_split, pro_pos_split):
+                pep_ex = pep_p.abs().sum(-1) > 1e-6
+                pro_ex = pro_p.abs().sum(-1) > 1e-6
+                clashes.append(count_clashes(pep_p, pro_p, pep_ex, pro_ex))
+
+            clashes = torch.tensor(clashes, dtype=torch.float32, device=device)
+            for j in range(current_batch_size):
+                samples = slice(j * num_samples, (j + 1) * num_samples)
+                saved_samples['clashes_mean'].append(clashes[samples].mean())
+                saved_samples['clashes_best'].append(clashes[samples][rmse[samples].argmin()])
 
         if args.ba:
             ba_hat = ba['ba_hat'].squeeze(-1)  # [num_samples * sample_batch_size]
@@ -263,12 +259,11 @@ if __name__ == "__main__":
             saved_samples['ba_mask_per_peptide'] += [ba_mask[j*num_samples] for j in range(current_batch_size)]
 
         print(len(saved_samples['rmse']), rmse.shape)
-        print(f'RMSE (all-atom) sample mean: {rmse_sample_mean}')
-        print(f'RMSE (all-atom) sample best: {rmse_sample_best}')
+        if args.all_atom:
+            print(f'RMSE (all-atom) sample mean: {rmse_sample_mean}')
+            print(f'RMSE (all-atom) sample best: {rmse_sample_best}')
         print(f'RMSE (CA-only) sample mean: {rmse_ca_sample_mean}')
         print(f'RMSE (CA-only) sample best: {rmse_ca_sample_best}')
-        # print(f'Clashes sample mean: {clashes_sample_mean}')
-        # print(f'Clashes sample best: {clashes_sample_best}')
         if args.ba:
             print(f'BA hat: {ba_hat[:10].tolist()}')
             print(f'BA true: {ba_true[:10].tolist()}')
@@ -277,8 +272,6 @@ if __name__ == "__main__":
         saved_samples['rmse_best'] += [rmse_sample_best[j] for j in range(current_batch_size)]
         saved_samples['rmse_ca_mean'] += [rmse_ca_sample_mean[j] for j in range(current_batch_size)]
         saved_samples['rmse_ca_best'] += [rmse_ca_sample_best[j] for j in range(current_batch_size)]
-        saved_samples['clashes_mean'] += [clashes_sample_mean[j] for j in range(current_batch_size)]
-        saved_samples['clashes_best'] += [clashes_sample_best[j] for j in range(current_batch_size)]
 
         print(f'Time: {end_time - start_time}')
 
@@ -293,14 +286,13 @@ if __name__ == "__main__":
     saved_samples['rmse_best'] = torch.stack(saved_samples['rmse_best'], dim=0)
     saved_samples['rmse_ca_mean'] = torch.stack(saved_samples['rmse_ca_mean'], dim=0)
     saved_samples['rmse_ca_best'] = torch.stack(saved_samples['rmse_ca_best'], dim=0)
-    saved_samples['clashes_mean'] = torch.stack(saved_samples['clashes_mean'], dim=0)
-    saved_samples['clashes_best'] = torch.stack(saved_samples['clashes_best'], dim=0)
+    if args.all_atom:
+        for key in ('clashes_mean', 'clashes_best'):
+            saved_samples[key] = torch.stack(saved_samples[key])
     rmse_mean = saved_samples['rmse_mean'].mean(0)
     rmse_best = saved_samples['rmse_best'].mean(0)
     rmse_ca_mean = saved_samples['rmse_ca_mean'].mean(0)
     rmse_ca_best = saved_samples['rmse_ca_best'].mean(0)
-    clashes_mean = saved_samples['clashes_mean'].mean(0)
-    clashes_best = saved_samples['clashes_best'].mean(0)
 
     if args.ba:
         ba_per_peptide = torch.stack(saved_samples['ba_per_peptide']).cpu()      # [N, num_samples]
@@ -328,10 +320,9 @@ if __name__ == "__main__":
     print(f"{saved_samples['rmse_ca_best']=}")
 
     print(f'Mean RMSE across all mean/best sample: mean {round(rmse_mean.item(),3)}, best {round(rmse_best.item(),3)}')
-    print(f'This took {time_total} seconds for 1000*10 samples')
-    print(f'Mean RMSE (all-atom): mean {round(rmse_mean.item(),3)}, best {round(rmse_best.item(),3)}')
+    if args.all_atom:
+        print(f'Mean RMSE (all-atom): mean {round(rmse_mean.item(),3)}, best {round(rmse_best.item(),3)}')
     print(f'Mean RMSE (CA-only):  mean {round(rmse_ca_mean.item(),3)}, best {round(rmse_ca_best.item(),3)}')
-    # print(f'Mean Clashes: mean {round(clashes_mean.item(),3)}, best {round(clashes_best.item(),3)}')
 
     avg_time_per_structure = total_sampling_time / total_structures_sampled if total_structures_sampled > 0 else 0.0
     if args.ba:
@@ -447,8 +438,6 @@ if __name__ == "__main__":
             'rmse_best': rmse_best,
             'rmse_ca_mean': rmse_ca_mean,
             'rmse_ca_best': rmse_ca_best,
-            'clashes_mean': clashes_mean.item(),
-            'clashes_best': clashes_best.item(),
             'ba_auc_mean': auc_mean,
             'ba_auc_best': auc_best,
             'ba_aupr_mean': aupr_mean,
@@ -473,13 +462,15 @@ if __name__ == "__main__":
             'rmse_best': rmse_best,
             'rmse_ca_mean': rmse_ca_mean,
             'rmse_ca_best': rmse_ca_best,
-            'clashes_mean': clashes_mean.item(),
-            'clashes_best': clashes_best.item(),
             'time_total': time_total,
             'time_per_pmhc': avg_structure_time_per_pmhc,
             'time_1_sample': time_1_sample,
             'time_10_samples': time_10_samples,
         }
+
+    if args.all_atom:
+        for key in ('clashes_mean', 'clashes_best'):
+            final_metrics[key] = saved_samples[key].mean().item()
 
     if args.wandb_log:
         logger.log_metrics(final_metrics)

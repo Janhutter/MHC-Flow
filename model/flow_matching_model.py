@@ -82,10 +82,9 @@ class Flow_Matching_Model(nn.Module):
         else:
             z_t_mol, z_t_pro, v_x_mol, v_pro, t = self.compute_flow_match(z_data)
 
-        print(f"{t.shape=}")
-
         if self.noise_scaling > 0:
-            z_t_mol = z_t_mol + torch.randn_like(z_t_mol) * self.noise_scaling
+            noised = z_t_mol[:, :self.x_dim] if self.features_fixed else z_t_mol
+            noised.add_(torch.randn_like(noised) * self.noise_scaling)
 
         
         v_hat_mol, v_hat_pro, c_s, _ = self.neural_net(z_t_mol, z_t_pro, t, molecule['idx'], protein_pocket['idx'], molecule_pos)
@@ -147,7 +146,7 @@ class Flow_Matching_Model(nn.Module):
 
 
         if self.features_fixed:
-            z_h_mol = torch.zeros(size=(len(xh_mol), self.num_atoms), device=device)
+            z_h_mol = molecule['h']
             z_h_pro = torch.zeros(size=(len(xh_pro), self.num_residues), device=device)
         else:
             # for h we need standard normal noise (this would be sampling new peptides)
@@ -463,7 +462,8 @@ class Flow_Matching_Model(nn.Module):
     
 
     @torch.no_grad()
-    def sample_structure(self, num_samples, molecule, protein_pocket, sampling_without_noise, data_dir, run_id, save_trajectory=False, fold=None):
+    def sample_structure(self, num_samples, molecule, protein_pocket, sampling_without_noise,
+                         data_dir, run_id, save_trajectory=False, fold=None, pdb_sources=None):
         
         device = molecule['x'].device
         num_graphs = molecule['size'].size(0)
@@ -570,13 +570,14 @@ class Flow_Matching_Model(nn.Module):
         xh_mol_final = torch.cat([x_mol_final, h_mol_final], dim=1)
         xh_pro_final = torch.cat([x_pro_final, h_pro_final], dim=1)
 
-        self.safe_pdbs(xh_mol_final, molecule, run_id, data_dir, time_step='F', fold=fold)
+        self.safe_pdbs(xh_mol_final, molecule, run_id, data_dir, time_step='F', fold=fold,
+                       pdb_sources=pdb_sources)
 
         ba = 0
 
         return (xh_mol_final, xh_pro_final, c_s, ba)
     
-    def safe_pdbs(self, pos, molecule, run_id, data_dir, time_step, fold=None):
+    def safe_pdbs(self, pos, molecule, run_id, data_dir, time_step, fold=None, pdb_sources=None):
 
         for i in range(len(molecule['size'])):
             # (1) extract the peptide position
@@ -591,12 +592,12 @@ class Flow_Matching_Model(nn.Module):
             else:
                 graph_name = molecule['graph_name'][i]
 
-            if '100K' in data_dir:
-
-                create_new_pdb_hdf5_100k(peptide_pos, peptide_idx, graph_name, run_id, data_dir, time_step=time_step, sample_id=i)
-
+            if pdb_sources is not None:
+                create_new_pdb_hdf5_100k(
+                    peptide_pos, peptide_idx, graph_name, run_id, data_dir,
+                    time_step=time_step, sample_id=i, source_path=pdb_sources[graph_name],
+                )
             else:
-
                 create_new_pdb_hdf5(peptide_pos, peptide_idx, graph_name, run_id, data_dir, time_step=time_step, sample_id=i, fold=fold)
 
 class ODEWrapper(nn.Module):
